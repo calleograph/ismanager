@@ -3,6 +3,9 @@
 import hashlib
 
 ANALYSIS_REVISION = 1
+_REJECTED_DRAFT_010 = (
+    "Модель не подтвердила содержание протокола по стенограмме. Повторите обработку или выберите другую модель."
+)
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS meeting_settings (
@@ -52,6 +55,18 @@ def migrate(db):
         ):
             if name not in columns:
                 db.execute(f"ALTER TABLE meeting_outputs ADD COLUMN {name} {definition}")
+        # The previous release stopped on this error before it could publish a protocol.
+        db.execute("""
+            UPDATE meeting_outputs SET state='queued',due=unixepoch(),attempts=0,error='',
+                protocol_html=NULL,map_html=NULL
+            WHERE state='failed' AND error=? AND source!='' AND (
+                transcript_id IN (SELECT id FROM transcripts WHERE status='done') OR EXISTS (
+                    SELECT 1 FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
+                    WHERE f.id=meeting_outputs.watch_id AND f.stamp=meeting_outputs.stamp
+                        AND f.state='done' AND f.result_stamp=f.stamp AND r.enabled=1 AND r.kind='transcription'
+                )
+            )
+            """, (_REJECTED_DRAFT_010,))
 
 
 def settings(db):

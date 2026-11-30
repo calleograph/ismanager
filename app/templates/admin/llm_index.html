@@ -14,7 +14,7 @@
 {% if tab == 'assignments' %}
 <section class="panel" aria-labelledby="llm-assign-heading">
   <h2 id="llm-assign-heading">Модель для каждой задачи</h2>
-  <p class="muted">Назначьте модель для автоматического формирования протокола. IS Manager обезличивает стенограмму локально и использует единый проверенный анализ для протокола и карты.</p>
+  <p class="muted">Назначьте модель для автоматического формирования протокола. IS Manager обезличивает стенограмму перед отправкой. Протокол и карта используют один анализ со ссылками на фрагменты.</p>
   <form data-warn-unsaved method="post" action="{{ url_for('admin.llm_settings') }}">
     {{ csrf() }}<input type="hidden" name="tab" value="assignments">
     <div class="form-grid llm-fields">

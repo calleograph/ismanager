@@ -49,6 +49,8 @@ def lines_from(text):
 
 
 def anonymized(lines, timeout=180):
+    if not lines:
+        return []
     # Anonymize the whole source before chunking external requests to keep cross-line masks consistent.
     from .privacy.processing import analyze_document, policy_for
     try:
@@ -76,4 +78,6 @@ def generate(transcript, include_map=False, *, include_summary=True, profiles=No
                            map_profile=profiles.get("map") if include_map else None)
     except MeetingAnalysisError as exc:
         raise MeetingProtocolError(str(exc)) from None
+    if analysis.get("limited"):
+        warnings = (*warnings, "Протокол сформирован по доступным материалам. Выдержки и необобщённые части приведены для сверки.")
     return render(analysis, lines, include_map, include_summary=include_summary, warnings=warnings, anonymized=True)

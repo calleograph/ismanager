@@ -71,11 +71,13 @@ def test_ungrouped_dialogue_uses_editorial_semantics_and_reviews_corrections():
 
 
 @pytest.mark.parametrize("damage", ["invalid json", "missing fields", "unknown citation", "misassigned date", "topic cycle"])
-def test_unverifiable_model_response_has_a_bounded_attempts_and_no_heuristic_result(damage):
+def test_unverifiable_response_recovers_grounded_content_in_bounded_attempts(damage):
     calls = []
 
     def model(*args):
         calls.append(args)
+        if "record" in json.loads(args[3]):
+            return '{"issues":[]}'
         report = _record()
         if damage == "invalid json":
             return "{ private provider message"
@@ -89,9 +91,34 @@ def test_unverifiable_model_response_has_a_bounded_attempts_and_no_heuristic_res
             report["topics"][0]["parent"] = "layout"
         return json.dumps(report)
 
-    with pytest.raises(meeting_analysis.MeetingAnalysisError, match="Модель не подтвердила"):
-        _run(_lines("Привет", "Срок до 12.08.2026.", "В заметке 14.08.2026.", "Кажется, есть другой вариант."), model)
-    assert len(calls) == 2
+    result = _run(_lines("Привет", "Срок до 12.08.2026.", "В заметке 14.08.2026.", "Кажется, есть другой вариант."), model)
+    assert result["limited"]
+    if damage in {"invalid json", "missing fields"}:
+        assert result["items"] == [] and len(calls) == 2
+        assert result["topics"][1]["summary"] == "Срок до 12.08.2026."
+    else:
+        assert len(calls) == 3
+        assert "proposal" in {item["kind"] for item in result["items"]}
+        assert all(item["sources"] != [25] and item["due"] != "до 14.08.2026" for item in result["items"])
+
+
+
+def test_persistent_scoped_objection_removes_the_disputed_claim_from_both_views():
+    def model(profile, purpose, system, raw, schema, deadline, max_tokens):
+        if "record" in json.loads(raw):
+            return '{"issues":["Пункт 3: предложение ошибочно оформлено решением."]}'
+        report = _record()
+        report["title"] = report["topics"][1]["summary"] = "Стенды решено убрать"
+        report["items"][2]["kind"] = "decision"
+        return json.dumps(report)
+
+    result = _run(_lines(
+        "Добрый день.", "Площадка: заявку нужно подать до 12.08.2026.",
+        "Почему в заметке стоит 14.08.2026?", "Предлагаю убрать стенды.",
+    ), model)
+    assert result["limited"]
+    assert [item["kind"] for item in result["items"]] == ["requirement", "question"]
+    assert "решено убрать" not in json.dumps(result, ensure_ascii=False)
 
 
 def test_empty_outcome_is_confirmed_and_optional_reviewer_failure_uses_primary():
@@ -110,7 +137,8 @@ def test_empty_outcome_is_confirmed_and_optional_reviewer_failure_uses_primary()
     assert calls == [(1, "protocol"), (10, "map"), (1, "protocol")]
 
 
-def test_long_record_includes_context_and_combines_checks_without_losing_parts():
+@pytest.mark.parametrize("broken_merge", [False, True])
+def test_long_record_includes_context_and_combines_checks_without_losing_parts(broken_merge):
     chunk_sources = []
     merged = []
 
@@ -132,6 +160,8 @@ def test_long_record_includes_context_and_combines_checks_without_losing_parts()
         assert "позднее уточнение" in system
         topics = [copy.deepcopy(topic) for block in sources for topic in block["topics"]]
         merged.append(topics)
+        if broken_merge:
+            return "{}"
         return json.dumps({"title": "График выставки", "summary": "У секций отдельные графики.", "topics": topics, "items": []})
 
     lines = _lines(*[f"Обсудили условия секции {i}. " + "Детали подготовки площадки. " * 27 for i in range(1, 27)])
@@ -140,3 +170,4 @@ def test_long_record_includes_context_and_combines_checks_without_losing_parts()
     assert chunk_sources[1]["before"] == chunk_sources[0]["main"][-1:]
     assert chunk_sources[0]["after"] == chunk_sources[1]["main"][:1]
     assert {topic["sources"][0] for topic in result["topics"]} == {chunk["main"][0]["id"] for chunk in chunk_sources}
+    assert bool(result.get("limited")) == broken_merge

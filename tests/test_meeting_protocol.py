@@ -47,10 +47,14 @@ def test_unconfigured_or_unverified_source_never_sends_text(monkeypatch):
                         request=lambda *_: pytest.fail("source sent without verification"))
 
 
-def test_model_response_without_evidence_cannot_render():
+def test_broken_model_response_still_renders_protocol_and_map_from_actual_evidence():
     response = {"title": "Проверка", "summary": "Срок неизвестен", "topics": [
         {"id": "inspection", "title": "Срок", "summary": "Срок неизвестен", "sources": [99]},
     ], "items": []}
-    with pytest.raises(engine.MeetingProtocolError, match="не подтвердила"):
-        engine.generate("Обсудили сроки проверки.", profiles={"protocol": {"id": 1}},
-                        request=lambda *_: json.dumps(response))
+    protocol, diagram = engine.generate("[00:00:04.000 – 00:00:06.000] Обсудили сроки проверки.", True,
+                                        profiles={"protocol": {"id": 1}}, request=lambda *_: json.dumps(response))
+    for page in (protocol, diagram):
+        assert "Протокол сформирован по доступным материалам" in page
+        assert "Обсудили сроки проверки." in page
+        assert "Срок неизвестен" not in page
+    assert "00:00:04" in protocol
