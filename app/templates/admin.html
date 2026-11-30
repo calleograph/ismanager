@@ -21,15 +21,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label><input type="checkbox" name="map_enabled" {{ 'checked' if meeting.map_enabled }}> Формировать карту встречи вместе с протоколом</label>
   <p>Протокол создаётся по каждой новой стенограмме. Эта настройка карты применяется к новым задачам.</p>
-  <details{% if meeting.endpoint %} open{% endif %}><summary>Модель для протоколов</summary>
-    <p>Без адреса протоколы и карты формируются на сервере IS Manager. Если указать адрес, модель получит только текст после локального обезличивания и проверки.</p>
-    <div class="form-grid">
-      <label>Адрес API <input type="url" name="endpoint" value="{{ meeting.endpoint }}" maxlength="512" placeholder="https://llm.example.org/v1"></label>
-      <label>Имя модели <input name="model" value="{{ meeting.model }}" maxlength="256"></label>
-      <label>Ключ API <input type="password" name="api_key" autocomplete="new-password" maxlength="4096" placeholder="{{ 'Ключ сохранён' if meeting.api_key else 'При необходимости' }}"></label>
-    </div>
-    {% if meeting.api_key %}<label><input type="checkbox" name="clear_key"> Удалить сохранённый ключ</label>{% endif %}
-  </details>
+  <p><a href="{{ url_for('admin.llm_index') }}">Языковая модель (LLM)</a></p>
   <button>Сохранить настройки протоколов</button>
 </form></details>
 <details class="panel admin-disclosure" id="access-policy"><summary>Политика входа</summary><form data-warn-unsaved method="post" action="{{ url_for('admin.access') }}">

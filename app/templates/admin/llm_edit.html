@@ -1,0 +1,86 @@
+{% extends 'admin/llm_layout.html' %}
+{% macro number(name,label,min,max,step='1',placeholder='') %}
+<label>{{ label }}
+  <input type="number" name="{{ name }}" min="{{ min }}" max="{{ max }}" step="{{ step }}" value="{{ item[name] if item[name] is not none else '' }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}>
+</label>
+{% endmacro %}
+{% macro check(name,label) %}
+<label class="llm-check"><input type="checkbox" name="{{ name }}"{% if item[name] %} checked{% endif %}> {{ label }}</label>
+{% endmacro %}
+{% macro header_row(name='') %}
+<div class="llm-header-row">
+  <label>Заголовок <input name="header_name" value="{{ name }}" maxlength="100" placeholder="X-Project-ID" autocomplete="off"></label>
+  <label>Значение <input type="password" name="header_value" maxlength="4096" autocomplete="new-password" placeholder="{{ 'Задано · пусто — сохранить' if name else 'Значение заголовка' }}"></label>
+  {% if name %}<label class="llm-check"><input type="checkbox" name="header_delete" value="{{ name }}"> Удалить</label>{% endif %}
+</div>
+{% endmacro %}
+{% block llm_content %}
+<form method="post" data-warn-unsaved action="{{ url_for('admin.llm_profile',profile_id=profile_id) if profile_id is not none else url_for('admin.llm_profile') }}" class="llm-editor">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <section class="panel" aria-labelledby="llm-profile-heading">
+    <h2 id="llm-profile-heading">{{ 'Изменение API' if profile_id else 'Новое подключение' }}</h2>
+    <div class="form-grid llm-fields">
+      <label>Название <input name="name" value="{{ item.name }}" maxlength="150" placeholder="Внутренняя модель" required></label>
+      <label>Тип API
+        <select name="api_type">
+          {% for key,label in types.items() %}<option value="{{ key }}"{% if item.api_type == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Адрес API (Base URL) <input type="url" name="base_url" value="{{ item.base_url }}" maxlength="512" placeholder="https://api.example.org/v1"></label>
+      <label>Идентификатор модели <input name="model" value="{{ item.model }}" maxlength="256" required></label>
+      <label>Ключ API
+        <input type="password" name="api_key" autocomplete="new-password" maxlength="4096" placeholder="{{ 'Ключ задан · пусто — сохранить' if item.api_key_set else 'Если требуется' }}">
+      </label>
+      <label>Фиксировать провайдера маршрута
+        <input name="pinned_provider" value="{{ item.pinned_provider }}" maxlength="150" placeholder="Для шлюзов с поддержкой маршрутизации">
+      </label>
+    </div>
+    <div class="llm-checks">
+      {{ check('enabled','Подключение включено') }}
+      {% if item.api_key_set %}<label class="llm-check"><input type="checkbox" name="clear_key"> Очистить сохранённый ключ</label>{% endif %}
+    </div>
+    <details class="llm-details"{% if item.header_names %} open{% endif %}>
+      <summary>Дополнительные заголовки запроса</summary>
+      <p class="muted">Значения хранятся зашифрованно. Служебные заголовки задаёт приложение.</p>
+      <div data-llm-headers>
+        {% for name in item.header_names %}{{ header_row(name) }}{% endfor %}
+        {{ header_row() }}
+      </div>
+      <button type="button" class="secondary" data-add-llm-header hidden>Добавить заголовок</button>
+      <template data-llm-header-row>{{ header_row() }}</template>
+    </details>
+  </section>
+  <section class="panel" aria-labelledby="llm-profile-generation">
+    <h2 id="llm-profile-generation">Параметры генерации</h2>
+    <div class="form-grid llm-fields">
+      {{ number('protocol_max_tokens','Предел ответа для протокола',64,200000,placeholder='Не задан') }}
+      {{ number('summary_max_tokens','Предел ответа для резюме',64,200000,placeholder='Не задан') }}
+      {{ number('map_max_tokens','Предел ответа для карты',64,200000,placeholder='Не задан') }}
+      {{ number('context_window','Окно контекста модели · токенов',0,4000000) }}
+      {{ number('temperature','Температура',0,2,'0.01') }}
+      {{ number('timeout_s','Ожидание ответа · с',5,1800) }}
+      <label>Рассуждения модели
+        <select name="reasoning">{% for key,label in reasoning.items() %}<option value="{{ key }}"{% if item.reasoning == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      {{ check('stream','Получать ответ потоком') }}
+    </div>
+    <details class="llm-details" open>
+      <summary>Возможности провайдера</summary>
+      <div class="llm-checks">
+        {{ check('send_temperature','Передавать параметр temperature') }}
+        {{ check('supports_system','Поддерживает системное сообщение') }}
+        {{ check('supports_json','Поддерживает строгий JSON (response_format)') }}
+        {{ check('supports_stream','Поддерживает потоковый ответ') }}
+      </div>
+    </details>
+    <details class="llm-details" open>
+      <summary>Безопасность соединения</summary>
+      <div class="llm-checks">
+        {{ check('use_ca','Доверять корпоративному удостоверяющему центру') }}
+        {{ check('allow_http','Разрешить соединение по HTTP') }}
+      </div>
+    </details>
+  </section>
+  <div class="admin-save llm-save"><button>Сохранить</button><a class="btn secondary" href="{{ url_for('admin.llm_index',tab='connections') }}">Отмена</a></div>
+</form>
+{% endblock %}

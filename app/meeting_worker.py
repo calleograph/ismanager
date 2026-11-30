@@ -7,11 +7,51 @@ import sqlite3
 import sys
 import time
 
-from . import folder_watch, meeting_store
-from .credentials import credential_cipher
-from .meeting_protocol import MeetingProtocolError, generate
+from cryptography.fernet import InvalidToken
+
+from . import folder_watch, llm_catalog, meeting_store
+from .llm_client import LlmError, complete
+from .meeting_protocol import TASK_NAMES, MeetingProtocolError, generate
 
 LOG = logging.getLogger(__name__)
+
+
+def meeting_documents(db, item, secret):
+    config = llm_catalog.settings(db)
+    fallback = config["fallback"] == "local"
+    include_map = bool(item["map_enabled"])
+    profiles, warnings = {}, []
+    for task in TASK_NAMES:
+        if task == "map" and not include_map:
+            continue
+        try:
+            profile = llm_catalog.resolve(db, secret=secret, task=task)
+        except (InvalidToken, ValueError):
+            if not fallback:
+                raise MeetingProtocolError(f"Проверьте настройку модели для задачи «{TASK_NAMES[task]}».") from None
+            warnings.append(f"Модель для задачи «{TASK_NAMES[task]}» недоступна. Использована локальная обработка.")
+            continue
+        if profile is not None:
+            profiles[task] = profile
+
+    def request(profile, purpose, system, user, schema, deadline, max_tokens):
+        started = time.monotonic()
+        try:
+            response = complete(profile, system, user, purpose=purpose, schema=schema, max_tokens=max_tokens,
+                                ca_pem=profile.get("ca_pem", ""), deadline=deadline)
+        except LlmError as exc:
+            llm_catalog.record_event(db, profile["id"], purpose, ok=False, error=exc.code,
+                                     latency_ms=round((time.monotonic() - started) * 1000))
+            raise MeetingProtocolError(str(exc)) from None
+        llm_catalog.record_event(db, profile["id"], purpose, ok=True,
+                                 latency_ms=response.elapsed_ms, input_tokens=response.input_tokens,
+                                 output_tokens=response.output_tokens)
+        return response.text
+
+    return generate(item["source"], include_map, include_summary=config["summary"] != "off",
+                    profiles=profiles, request=request, fallback=fallback,
+                    instruction=config["instruction"] if config["mode"] == "instruction" else "",
+                    job_limit=config["job_limit_s"], warnings=warnings)
 
 
 def work(db, secret, root=None):
@@ -22,10 +62,7 @@ def work(db, secret, root=None):
     try:
         protocol, meeting_map = item["protocol_html"], item["map_html"]
         if protocol is None:
-            config = meeting_store.settings(db)
-            key = credential_cipher(secret).decrypt(config["api_key"].encode()).decode() if config["api_key"] else ""
-            protocol, meeting_map = generate(item["source"], bool(item["map_enabled"]),
-                                             endpoint=config["endpoint"], model=config["model"], api_key=key)
+            protocol, meeting_map = meeting_documents(db, item, secret)
             if item["watch_id"] is not None and not meeting_store.complete(db, item, protocol_html=protocol, map_html=meeting_map):
                 return True
         if item["watch_id"] is not None:

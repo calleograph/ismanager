@@ -1,0 +1,36 @@
+.llm-head a{font-size:.85rem}
+.llm-tabs{margin-bottom:12px}
+.llm-title-row{justify-content:space-between}
+.llm-fields{gap:6px 14px;align-items:start;margin:6px 0}
+.llm-fields>label,.llm-header-row>label{margin:0}
+.llm-fields small{display:block;margin:3px 0;color:var(--muted)}
+.llm-checks,.llm-controls,.llm-actions{display:flex;align-items:center;gap:7px 12px;flex-wrap:wrap}
+.llm-checks{margin:7px 0}
+.llm-check{display:flex;align-items:center;gap:7px;margin:0}
+.llm-check input[type=checkbox]{flex:none;margin:0}
+.llm-fields>.llm-check{align-self:center}
+.llm-details{margin:7px 0}.llm-details summary{color:var(--accent);font-size:.9rem}
+.llm-details p{margin:4px 0}
+.llm-header-row{display:grid;grid-template-columns:1fr 1fr auto;gap:7px 12px;align-items:end;margin:6px 0}
+.llm-header-row>label{min-width:0}
+.llm-header-row .llm-check{align-self:center}
+.llm-save{justify-content:flex-start}
+.llm-table{overflow-x:auto}
+.llm-model{overflow-wrap:anywhere}
+.llm-actions{gap:5px}
+.llm-actions form,.admin-space .llm-actions td form{margin:0}
+.llm-actions .btn,.llm-actions button,.llm-delete summary{font-size:.83rem;padding:5px 8px;min-height:0;line-height:1.45}
+.llm-delete summary,.llm-fail{color:var(--error)}
+.llm-probe-status{margin:3px 0;font-size:.85rem}
+.llm-probe-status:empty{display:none}
+.llm-ok{color:var(--ok-text,var(--text));font-weight:650}
+.llm-pairs{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px 13px;margin:5px 0;font-size:.87rem}
+.llm-pairs dt{color:var(--muted)}
+.llm-pairs dd{margin:0;font-weight:650}
+@media(max-width:620px){
+ .llm-header-row{grid-template-columns:1fr}
+ .llm-head h1{font-size:24px}
+ .llm-tabs{overflow-x:auto;flex-wrap:nowrap}
+ .llm-tabs a{white-space:nowrap}
+ .llm-connection-status{margin:2px 0}
+}

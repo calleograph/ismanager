@@ -1,8 +1,10 @@
+import json
 import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import patch
 
-from app import create_app, meeting_store, meeting_worker, worker
-from app.auth import reveal
+from app import create_app, llm_catalog, meeting_store, meeting_worker, worker
 from app.db import get_db
 from test_platform import first_login, token
 
@@ -41,23 +43,76 @@ def test_uploaded_recording_enqueues_and_generates_both_html_files(tmp_path):
         assert db.execute("SELECT source FROM meeting_outputs").fetchone()[0] == ""
 
 
-def test_admin_config_is_private_and_preserves_or_revokes_stored_key(tmp_path):
+def test_admin_can_enable_map_from_existing_overview(tmp_path):
     app = app_at(tmp_path)
     client, _ = first_login(app)
     form = "/admin/meeting-settings"
-    values = {"endpoint": "http://localhost:8111/v1", "model": "example", "map_enabled": "on"}
     csrf = token(client.get("/admin/"))
-    key = "fixture-" + secrets.token_hex(20)
-    assert app.test_client().post(form, data={**values, "api_key": key}).status_code == 302
-    assert client.post(form, data={**values, "api_key": key, "csrf_token": csrf}).status_code == 302
+    assert app.test_client().post(form, data={"map_enabled": "on"}).status_code == 302
+    assert client.post(form, data={"map_enabled": "on", "csrf_token": csrf}).status_code == 302
     page = client.get("/admin/?meetings=1")
-    assert key not in page.text and "Ключ сохранён" in page.text
+    assert "/admin/llm/" in page.text
     with app.app_context():
-        row = meeting_store.settings(get_db())
-        assert row["map_enabled"] == 1 and row["api_key"] != key and reveal(row["api_key"]) == key
-    assert client.post(form, data={**values, "csrf_token": csrf}).status_code == 302
-    with app.app_context():
-        assert reveal(meeting_store.settings(get_db())["api_key"]) == key
-    assert client.post(form, data={**values, "endpoint": "https://other.example/v1", "csrf_token": csrf}).status_code == 302
-    with app.app_context():
-        assert meeting_store.settings(get_db())["api_key"] == ""
+        assert meeting_store.settings(get_db())["map_enabled"] == 1
+
+
+def test_worker_uses_three_assignments_and_records_only_request_metadata(tmp_path):
+    received = []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            purpose = body["model"]
+            received.append((purpose, body, self.headers.get("Authorization"), self.headers.get("X-Tenant")))
+            value = {
+                "protocol": {"topics": [{"title": "Резервное копирование", "quote": "Обсудили резервное копирование базы"}], "facts": []},
+                "summary": {"quotes": ["Договорились проверить восстановление"]},
+                "map": {"topics": [{"title": "Копирование базы", "quote": "Обсудили резервное копирование базы"}], "facts": []},
+            }[purpose]
+            response = {"choices": [{"message": {"content": json.dumps(value)}}],
+                        "usage": {"prompt_tokens": 15, "completion_tokens": 11}}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+
+        def log_message(self, *_):
+            pass
+
+    app = app_at(tmp_path)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as gateway, app.app_context():
+        thread = Thread(target=gateway.serve_forever, daemon=True)
+        thread.start()
+        try:
+            db = get_db()
+            endpoint = f"http://127.0.0.1:{gateway.server_port}/v1"
+            ids = {task: llm_catalog.save_profile(db, app.secret_key, {
+                "name": task, "model": task, "base_url": endpoint, "allow_http": True,
+                "api_key": "test-key-" + task, "headers": {"X-Tenant": "test-tenant"},
+                "supports_json": True, "temperature": 0.2, "context_window": 8192,
+                "protocol_max_tokens": 800, "summary_max_tokens": 700, "map_max_tokens": 600,
+            }) for task in llm_catalog.TASKS}
+            llm_catalog.save_settings(db, ids)
+            with db:
+                db.execute("INSERT INTO users(id,identity,username,display_name,admin) VALUES(1,'fixture','','',0)")
+                db.execute("INSERT INTO transcripts(id,owner,filename) VALUES('api-record',1,'test.wav')")
+                db.execute("UPDATE meeting_settings SET map_enabled=1")
+                meeting_store.enqueue(db, transcript_id="api-record",
+                                      transcript=TRANSCRIPT + " Контакт fixture@example.org. Пароль: otter-example-997.")
+            assert meeting_worker.work(db, app.secret_key)
+            record = meeting_store.find(db, "api-record")
+            assert record["state"] == "done" and record["has_map"]
+            protocol, meeting_map = [meeting_store.download(db, "api-record", kind) for kind in ("protocol", "map")]
+            assert "Резервное копирование" in protocol and "Главное за встречу" in protocol
+            assert "Копирование базы" in meeting_map
+            assert [item[0] for item in received] == ["protocol", "summary", "map"]
+            assert all(secret not in json.dumps(received) for secret in ("fixture@example.org", "otter-example-997"))
+            assert [(auth, header) for _, _, auth, header in received] == [
+                ("Bearer test-key-" + task, "test-tenant") for task in llm_catalog.TASKS
+            ]
+            assert [body["max_tokens"] for _, body, _, _ in received] == [800, 700, 600]
+            events = db.execute("SELECT task,ok,input_tokens,output_tokens,error FROM llm_events ORDER BY id").fetchall()
+            assert [tuple(event) for event in events] == [(task, 1, 15, 11, "") for task in llm_catalog.TASKS]
+        finally:
+            gateway.shutdown()
+            thread.join()

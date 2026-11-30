@@ -5,6 +5,7 @@ import secrets
 import tempfile
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -105,6 +106,48 @@ def check_maintenance(page, origin, operations):
     assert len(polls) == 1 and not navigation
 
 
+def check_llm(page, origin):
+    page.goto(origin + "/admin/llm/")
+    expect(page.get_by_role("heading", name="Языковая модель (LLM)")).to_be_visible()
+    page.get_by_role("link", name="Подключения", exact=True).click()
+    page.get_by_role("link", name="Добавить подключение").click()
+    page.get_by_label("Название", exact=True).fill("Контрольная модель")
+    page.get_by_label("Адрес API (Base URL)").fill("https://synthetic.example.invalid/v1")
+    page.get_by_label("Идентификатор модели").fill("fixture-model")
+    page.get_by_label("Ключ API", exact=True).fill("fixture-llm-key")
+    page.get_by_text("Дополнительные заголовки запроса", exact=True).click()
+    page.get_by_role("button", name="Добавить заголовок").click()
+    expect(page.get_by_label("Заголовок", exact=True)).to_have_count(2)
+    page.get_by_label("Заголовок", exact=True).last.fill("X-Validation")
+    page.get_by_label("Значение", exact=True).last.fill("fixture-header-value")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_text("Контрольная модель", exact=True)).to_be_visible()
+    data = SimpleNamespace(text='{"status":"ok"}', input_tokens=15, output_tokens=6, max_tokens=64)
+    with patch("app.llm_admin.complete", return_value=data) as complete:
+        start_url = page.url
+        page.get_by_role("button", name="Проверить", exact=True).click()
+        expect(page.locator(".llm-probe-status")).to_contain_text("Модель вернула контрольный ответ")
+        assert page.url == start_url
+        profile, _, prompt = complete.call_args.args
+        assert profile["headers"] == {"X-Validation": "fixture-header-value"} and "status" in prompt
+    page.get_by_role("link", name="Изменить", exact=True).click()
+    expect(page.get_by_label("Ключ API", exact=True)).to_have_value("")
+    expect(page.get_by_label("Значение", exact=True).first).to_have_value("")
+    page.get_by_role("link", name="Назначения", exact=True).click()
+    page.get_by_label("Протокол", exact=True).select_option(label="Контрольная модель")
+    page.get_by_label("Резюме", exact=False).select_option("same")
+    page.get_by_role("button", name="Сохранить назначения").click()
+    page.get_by_role("link", name="Параметры генерации", exact=True).click()
+    expect(page.get_by_role("heading", name="Пределы генерации")).to_be_visible()
+    expect(page.get_by_text("Протокол · Контрольная модель", exact=True)).to_be_visible()
+    page.set_viewport_size(dict(width=390, height=844))
+    page.get_by_role("link", name="Статистика", exact=True).click()
+    expect(page.get_by_role("heading", name="Запросы к моделям")).to_be_visible()
+    expect(page.get_by_role("cell", name="Контрольная модель", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    page.set_viewport_size(dict(width=1280, height=800))
+
+
 def check_system_polling(page, origin):
     requests = []
     page.on("request", lambda req: requests.append(req.url) if req.url.endswith("/admin/system-metrics") else None)
@@ -148,6 +191,7 @@ def run(directory):
             check_bookmark(page, origin, password)
             check_folder_form(page)
             check_maintenance(page, origin, operations)
+            check_llm(page, origin)
             with browser.new_context(storage_state=page.context.storage_state()) as metrics:
                 check_system_polling(metrics.new_page(), origin)
             plain = browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state())
@@ -172,4 +216,4 @@ def run(directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CONTROL_DIR=directory):
         run(directory)
-    print("Admin bookmark, unsaved choices, interrupted search, maintenance confirmations and metrics polling passed.")
+    print("Admin bookmark, unsaved choices, interrupted search, maintenance confirmations, metrics polling, and LLM settings passed.")

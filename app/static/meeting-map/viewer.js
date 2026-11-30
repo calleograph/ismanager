@@ -163,6 +163,9 @@
     if (m.timed) L.push(clockOffset(0) + "–" + clockOffset(m.duration_s) + " (" + duration(m.duration_s) + ")");
     L.push("");
     L.push("Итог: " + outcome(data).text);
+    if (data.highlights && data.highlights.length) {
+      L.push("", "Главное за встречу:", data.highlights.join("\n"));
+    }
     function block(title, list, fmt) {
       if (!list.length) return;
       L.push(""); L.push(title + ":");
@@ -651,6 +654,11 @@
   function overviewView() {
     var d = STATE.data, box = el("article", "overview"), total = Math.max(1, d.meeting.duration_s);
     add(box, el("div", "kicker", "Общая картина"), el("h2", "dt-title", "Как прошла встреча"), el("p", "summary", outcome(d).text));
+    if (d.highlights && d.highlights.length) {
+      var highlights = section("Главное за встречу"), list = el("ul");
+      d.highlights.forEach(function (quote) { list.appendChild(el("li", "", quote)); });
+      highlights.appendChild(list); box.appendChild(highlights);
+    }
     // последовательность обсуждения по категориям
     var fl = flow(d.topics).filter(function (x) { return x.len >= 30; });
     if (d.meeting.timed && fl.length > 1) {

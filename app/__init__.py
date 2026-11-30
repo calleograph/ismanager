@@ -27,7 +27,7 @@ def create_app(config=None):
     from flask import Flask, abort, g, redirect, render_template, request, session, url_for
     from werkzeug.exceptions import ClientDisconnected, HTTPException
 
-    from . import admin, auth, db, network, passwords, redaction, redaction_batch, threats, transcription
+    from . import admin, auth, db, llm_catalog, network, passwords, redaction, redaction_batch, threats, transcription
 
     app = Flask(__name__)
     app.config.from_mapping(
@@ -80,6 +80,7 @@ def create_app(config=None):
         for module in modules:
             if hasattr(module, "init_db"):
                 module.init_db(connection)
+        llm_catalog.init_db(connection)
         connection.commit()
 
     def csrf_token():

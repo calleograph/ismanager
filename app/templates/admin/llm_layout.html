@@ -1,0 +1,17 @@
+{% extends 'admin_layout.html' %}
+{% block title %}Языковая модель{% endblock %}
+{% block head %}{{ super() }}<link rel="stylesheet" href="{{ url_for('static',filename='llm-admin.css') }}">{% endblock %}
+{% block admin_content %}
+<div class="admin-head llm-head">
+  <h1>Языковая модель (LLM)</h1>
+  <a href="https://github.com/calleograph/ismanager/wiki/llm">Инструкция к разделу</a>
+</div>
+<nav class="admin-nav llm-tabs" aria-label="Настройки языковой модели">
+  {% for key,label in tabs.items() %}
+  <a href="{{ url_for('admin.llm_index',tab=key) }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+{% block llm_content %}{% endblock %}
+{% endblock %}
+{% block scripts %}{{ super() }}<script defer src="{{ url_for('static',filename='llm-admin.js') }}"></script>{% endblock %}

@@ -1,7 +1,6 @@
 import json
 import re
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from dataclasses import replace
 
 import pytest
 
@@ -67,60 +66,92 @@ def test_explicit_speaker_labels_are_removed_and_meeting_outcome_is_classified()
     ]
 
 
-def test_api_uses_only_verified_text_and_grounds_titles(monkeypatch):
-    requests = []
+def test_assigned_models_receive_only_verified_text_and_keep_evidence(monkeypatch):
+    calls = []
 
-    class Gateway(BaseHTTPRequestHandler):
-        def do_POST(self):
-            content = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            requests.append((self.path, self.headers.get("Authorization"), content))
-            if self.path.startswith("/redirect"):
-                self.send_response(307)
-                self.send_header("Location", "/v1/chat/completions")
-                self.end_headers()
-                return
-            answer = {"topics": [
-                {"title": "Доступ к базе", "quote": "обсудили доступ к базе"},
-                {"title": "Доступ к секретам", "quote": "миграция в несуществующую систему"},
-            ]}
-            response = {"choices": [{"message": {"content": json.dumps(answer)}}]}
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(json.dumps(response).encode())
+    def mask(lines, timeout):
+        return [replace(line, text=line.text.replace("fixture@example.org", "EMAIL_1")) for line in lines]
 
-        def log_message(self, *args):
-            pass
-
-    def mask(lines):
-        return [engine.Line(0, lines[0].text.replace("test@example.org", "EMAIL_1"))]
+    def request(profile, purpose, system, user, schema, deadline, max_tokens):
+        assert 64 <= max_tokens <= 2400
+        calls.append((purpose, profile["id"], system, user, schema))
+        if purpose == "summary":
+            return json.dumps({"quotes": ["Нужна резервная копия для восстановления", "Неразрешённая выдуманная фраза"]})
+        if purpose == "map":
+            return json.dumps({"topics": [{"title": "Схемы доступа", "quote": "Обсудили схемы доступа к базе"}]})
+        return json.dumps({
+            "topics": [
+                {"title": "Доступ к базе", "quote": "Обсудили схемы доступа к базе"},
+                {"title": "Несуществующая миграция", "quote": "Обсудили схемы доступа к базе"},
+            ],
+            "facts": [
+                {"kind": "tasks", "quote": "Нужна резервная копия для восстановления"},
+                {"kind": "decisions", "quote": "Можно попробовать ночную миграцию"},
+                {"kind": "decisions", "quote": "Не согласовали порядок обновления"},
+            ],
+        })
 
     monkeypatch.setattr(engine, "anonymized", mask)
-    with HTTPServer(("127.0.0.1", 0), Gateway) as gateway:
-        thread = Thread(target=gateway.serve_forever, daemon=True)
-        thread.start()
-        host = f"http://127.0.0.1:{gateway.server_port}"
-        try:
-            source = "Обсудили доступ к базе и адрес test@example.org."
-            protocol, meeting_map = engine.generate(source, True, endpoint=host + "/v1", model="test", api_key="example")
-            with pytest.raises(engine.MeetingProtocolError, match="Модель не вернула"):
-                engine.generate(source, endpoint=host + "/redirect", model="test")
-        finally:
-            gateway.shutdown()
-            thread.join()
-    assert [path for path, _, _ in requests] == ["/v1/chat/completions", "/redirect/chat/completions"]
-    assert requests[0][1] == "Bearer example"
-    assert requests[0][2]["messages"][1]["content"] == "Обсудили доступ к базе и адрес EMAIL_1."
-    assert "test@example.org" not in protocol
-    assert [topic["title"] for topic in embedded(meeting_map)["data"]["topics"]] == ["Доступ к базе"]
+    source = ("Обсудили схемы доступа к базе, адрес fixture@example.org. "
+              "Нужна резервная копия для восстановления. Можно попробовать ночную миграцию. "
+              "Не согласовали порядок обновления.")
+    profiles = {purpose: {"id": i} for i, purpose in enumerate(engine.TASK_NAMES, 1)}
+    protocol, meeting_map = engine.generate(
+        source, True, profiles=profiles, request=request, instruction="Сосредоточься на восстановлении.",
+    )
+    assert [(purpose, identifier) for purpose, identifier, _, _, _ in calls] == [
+        ("protocol", 1), ("summary", 2), ("map", 3),
+    ]
+    assert all("fixture@example.org" not in user and "EMAIL_1" in user for _, _, _, user, _ in calls)
+    assert all("Сосредоточься" in system and schema["additionalProperties"] is False for _, _, system, _, schema in calls)
+    assert "Доступ к базе" in protocol
+    assert "Несуществующая миграция" not in protocol and "Неразрешённая выдуманная фраза" not in protocol
+    assert "Главное за встречу" in protocol
+    assert "Нужна резервная копия для восстановления." in protocol.split("<h2>Дальнейшие действия</h2>")[1]
+    assert "Не согласовали" not in protocol.split("<h2>Зафиксированные решения</h2>")[1].split("</section>")[0]
+    assert "Можно попробовать" not in protocol.split("<h2>Зафиксированные решения</h2>")[1].split("</section>")[0]
+    data = embedded(meeting_map)["data"]
+    assert data["topics"][0]["title"] == "Схемы доступа"
+    assert data["highlights"] == ["Нужна резервная копия для восстановления."]
 
 
-@pytest.mark.parametrize("endpoint", [
-    "ftp://gateway", "http://example.com", "https://user:pass@api.local",
-    "https://api.local/?token=test", "http://169.254.169.254", "http://127.0.0.1:0",
-])
-def test_bad_endpoint_has_safe_validation_error(endpoint):
-    with pytest.raises(engine.MeetingProtocolError):
-        engine.validate_endpoint(endpoint)
+def test_model_fallback_and_failed_privacy_never_send_transcript(monkeypatch):
+    source = "Решили закрыть обсуждение после проверки."
+
+    def reject(lines, timeout):
+        raise engine.MeetingProtocolError("Не удалось проверить обезличивание.")
+
+    monkeypatch.setattr(engine, "anonymized", reject)
+    profiles = {"protocol": {"id": 1}}
+    def request(*args):
+        pytest.fail("Неверифицированный текст нельзя отправлять.")
+
+    protocol, _ = engine.generate(source, profiles=profiles, request=request)
+    assert source in protocol and "сформированы локально" in protocol
+    with pytest.raises(engine.MeetingProtocolError, match="обезличивание"):
+        engine.generate(source, profiles=profiles, request=request, fallback=False)
+
+
+def test_model_output_error_respects_fallback_and_disabled_map(monkeypatch):
+    monkeypatch.setattr(engine, "anonymized", lambda lines, timeout: lines)
+    source = "Договорились проверить сроки поставки."
+    calls = []
+
+    def request(profile, purpose, *_):
+        calls.append(purpose)
+        return "not JSON"
+
+    profiles = {"protocol": {"id": 1}, "map": {"id": 2}}
+    protocol, meeting_map = engine.generate(source, profiles=profiles, request=request)
+    assert meeting_map is None and calls == ["protocol"]
+    assert source in protocol and "выполнена локально" in protocol
+    with pytest.raises(engine.MeetingProtocolError, match="параметры JSON"):
+        engine.generate(source, profiles=profiles, request=request, fallback=False)
+
+
+def test_disabled_summary_hides_opening():
+    source = "Решили проверить готовность сервера."
+    assert "Главное за встречу" not in engine.generate(source, include_summary=False)[0]
 
 
 def test_long_meeting_keeps_late_decisions_and_api_requests_are_bounded():
