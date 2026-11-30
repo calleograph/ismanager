@@ -38,7 +38,7 @@ PROFILE_FIELDS = (
     "summary_max_tokens", "map_max_tokens", "context_window", "temperature", "reasoning", "timeout_s",
 )
 LIMIT_FIELDS = tuple(f"{task}_max_tokens" for task in TASKS)
-CHOICES = {"local": "Локальная обработка", "same": "Как для протокола", "off": "Отключено"}
+CHOICES = {"local": "Без отдельного подключения", "same": "Как для протокола", "off": "Отключено"}
 PROBE_SCHEMA = {
     "type": "object", "properties": {"status": {"type": "string", "enum": ["ok"]}},
     "required": ["status"], "additionalProperties": False,
@@ -113,7 +113,7 @@ def save_settings():
     db = get_db()
     tab = request.form.get("tab")
     if tab == "assignments":
-        values = {field: request.form.get(field, "") for field in (*TASKS, "fallback")}
+        values = {field: request.form.get(field, "") for field in TASKS}
         for task in TASKS:
             value = values[task]
             if value.isascii() and value.isdigit():

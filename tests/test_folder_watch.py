@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import asr_store, folder_watch as watch, watch_storage, worker
+from app import asr_store, folder_watch as watch, meeting_store, meeting_worker, watch_storage, worker
 
 
 class FolderWatchTests(unittest.TestCase):
@@ -138,6 +138,86 @@ class FolderWatchTests(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE watch_rules SET enabled=0")
         self.assertFalse(watch.publish_meeting(self.db, job, "<title>Новый протокол</title>", None, "", self.root))
+
+    def test_protocol_retries_after_missing_model_and_restores_html_without_recognition(self):
+        self.remove_option(True)
+        with self.db:
+            self.db.execute("UPDATE meeting_settings SET map_enabled=1")
+        self.recording.write_text("Договорились проверить результат.")
+        self.scan()
+        self.scan()
+        self.drain()
+        self.assertFalse(self.recording.exists())
+        item_id = self.item()["id"]
+        protocol = self.output / "Запись.Протокол.html"
+        meeting_map = self.output / "Запись.Карта встречи.html"
+        with patch.object(meeting_worker, "meeting_documents",
+                          side_effect=meeting_worker.MeetingProtocolError("Назначьте модель")):
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+        self.assertTrue(self.txt.exists())
+        self.assertFalse(protocol.exists())
+        with self.db:
+            self.assertFalse(meeting_store.request_watch(self.db, 99, item_id))
+            self.assertTrue(meeting_store.request_watch(self.db, 1, item_id))
+            self.assertFalse(meeting_store.request_watch(self.db, 1, item_id))
+
+        html = "<title>Подтверждённый протокол</title>", "<title>Подтверждённая карта</title>"
+        with patch.object(meeting_worker, "meeting_documents", return_value=html):
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+        self.assertEqual(protocol.read_text(), html[0])
+        self.assertEqual(meeting_map.read_text(), html[1])
+        protocol.unlink()
+        meeting_map.unlink()
+        self.scan()
+        with patch.object(meeting_worker, "meeting_documents") as model:
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+            model.assert_not_called()
+        self.assertEqual(protocol.read_text(), html[0])
+        self.assertEqual(meeting_map.read_text(), html[1])
+        self.assertEqual(self.transcribed, ["Договорились проверить результат."])
+
+    def test_changed_recording_replaces_generated_html_and_preserves_foreign_edits(self):
+        protocol = self.output / "Запись.Протокол.html"
+        for source, report in [("первая версия", "Первый протокол"), ("вторая версия записи", "Второй протокол")]:
+            self.recording.write_text(source)
+            self.scan()
+            self.scan()
+            self.drain()
+            with patch.object(meeting_worker, "meeting_documents", return_value=(report, None)):
+                self.assertTrue(meeting_worker.work(self.db, "", self.root))
+            self.assertEqual(protocol.read_text(), report)
+
+        protocol.write_text("Ручная редакция")
+        self.recording.write_text("третья версия записи")
+        self.scan()
+        self.scan()
+        self.drain()
+        with patch.object(meeting_worker, "meeting_documents", return_value=("Третий протокол", None)):
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+        self.assertEqual(protocol.read_text(), "Ручная редакция")
+        [alternative] = list(self.output.glob("Запись.Протокол.*.html"))
+        self.assertEqual(alternative.read_text(), "Третий протокол")
+
+    def test_legacy_watch_report_regenerates_at_verified_sibling_location(self):
+        self.recording.write_text("Сохранили протокол.")
+        self.scan()
+        self.scan()
+        self.drain()
+        item = self.item()
+        collision = self.output / "Запись.Протокол.html"
+        collision.write_text("Чужой HTML")
+        old_version = watch.digest(f"{item['id']}:{item['stamp']}")[:12]
+        legacy = self.output / f"Запись.Протокол.{old_version}.html"
+        legacy.write_text("Старый протокол")
+        with self.db:
+            self.db.execute("UPDATE meeting_outputs SET state='done',source='',protocol_html='Старый протокол'")
+            self.assertTrue(meeting_store.request_watch(self.db, 1, item["id"]))
+        with patch.object(meeting_worker, "meeting_documents", return_value=("Новый протокол", None)) as model:
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+            self.assertIn("Сохранили протокол", model.call_args.args[1]["source"])
+        self.assertEqual(collision.read_text(), "Чужой HTML")
+        self.assertEqual(legacy.read_text(), "Новый протокол")
+        self.assertEqual(len(list(self.output.glob("*.html"))), 2)
 
     def test_foreign_txt_skipped_without_source_deletion_and_missing_triggers_asr(self):
         self.remove_option(True)

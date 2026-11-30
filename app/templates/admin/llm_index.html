@@ -14,7 +14,7 @@
 {% if tab == 'assignments' %}
 <section class="panel" aria-labelledby="llm-assign-heading">
   <h2 id="llm-assign-heading">Модель для каждой задачи</h2>
-  <p class="muted">Назначения действуют для новых задач. Перед отправкой во внешний API IS Manager локально обезличивает текст и проверяет результат.</p>
+  <p class="muted">Назначьте модель для автоматического формирования протокола. IS Manager обезличивает стенограмму локально и использует единый проверенный анализ для протокола и карты.</p>
   <form data-warn-unsaved method="post" action="{{ url_for('admin.llm_settings') }}">
     {{ csrf() }}<input type="hidden" name="tab" value="assignments">
     <div class="form-grid llm-fields">
@@ -22,22 +22,16 @@
     <label>{{ label }}
       <select name="{{ task }}" aria-label="{{ label }}"{% if task != 'protocol' %} aria-describedby="llm-{{ task }}-hint"{% endif %}>
         {% for option in (['local'] if task == 'protocol' else ['same','local','off'] if task == 'summary' else ['same','local']) %}
-          <option value="{{ option }}"{% if settings[task] == option %} selected{% endif %}>{{ choices[option] }}</option>
+          <option value="{{ option }}"{% if settings[task] == option %} selected{% endif %}>{{ 'Только стенограмма' if task == 'protocol' and option == 'local' else choices[option] }}</option>
         {% endfor %}
         {% for item in profiles %}
           <option value="{{ item.id }}"{% if settings[task] == item.id %} selected{% endif %}{% if not item.enabled and settings[task] != item.id %} disabled{% endif %}>{{ item.name }}{% if not item.enabled %} · отключено{% endif %}</option>
         {% endfor %}
       </select>
-      {% if task == 'summary' %}<small id="llm-summary-hint">Раздел «Главное за встречу» в HTML-протоколе.</small>{% endif %}
-      {% if task == 'map' %}<small id="llm-map-hint">Когда включено создание карты встречи.</small>{% endif %}
+      {% if task == 'summary' %}<small id="llm-summary-hint">Уточняет раздел «Главное за встречу» по проверенным выводам.</small>{% endif %}
+      {% if task == 'map' %}<small id="llm-map-hint">Может проверить общий анализ, когда включена карта встречи.</small>{% endif %}
     </label>
     {% endfor %}
-    <label>Если назначенная модель недоступна
-      <select name="fallback">
-        <option value="local"{% if settings.fallback == 'local' %} selected{% endif %}>Продолжить локально</option>
-        <option value="unavailable"{% if settings.fallback == 'unavailable' %} selected{% endif %}>Сообщить об ошибке обработки</option>
-      </select>
-    </label>
     </div>
     <div class="row llm-controls"><button>Сохранить назначения</button><a href="{{ url_for('admin.llm_index',tab='connections') }}">Открыть каталог подключений</a></div>
   </form>
@@ -82,7 +76,7 @@
     </tbody>
   </table></div>
   {% else %}
-  <p class="muted">Подключений пока нет. Протоколы и карты могут формироваться локально.</p>
+  <p class="muted">Добавьте подключение и назначьте его для протокола. Стенограммы доступны без подключения к языковой модели.</p>
   {% endif %}
 </section>
 {% elif tab == 'generation' %}

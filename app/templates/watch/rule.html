@@ -68,12 +68,19 @@
     <tr><td>{{ f.changed }}</td><td data-label="Исходный файл">{{ f.name }}</td><td data-label="Состояние">{{ states.get(f.state, f.state) }}
       {% if f.error %}<p>{{ f.error }}</p>{% endif %}
       {% if f.state=='done' and f.processing_note %}<p>{{ f.processing_note }}</p>{% endif %}
-      {% if f.meeting_state %}<p>{{ {'queued':'Протокол в очереди','running':'Формируется протокол','done':'Протокол сохранён рядом с TXT','failed':'Не удалось подготовить протокол'}.get(f.meeting_state, 'Подготовка протокола') }}</p>
+      {% if f.meeting_legacy %}<p>Протокол создан в предыдущей версии IS Manager.</p>
+      {% elif f.meeting_state %}<p>{{ {'queued':'Протокол в очереди','running':'Формируется протокол','done':'Протокол сохранён рядом с TXT','failed':'Не удалось подготовить протокол'}.get(f.meeting_state, 'Подготовка протокола') }}</p>
       {% if f.meeting_error %}<p>{{ f.meeting_error }}</p>{% endif %}{% endif %}
+      {% if data.kind=='transcription' and data.enabled and f.meeting_ready and (f.meeting_legacy or f.meeting_state in [none,'failed']) %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ f.id }}">
+        <button class="secondary" name="action" value="retry_protocol">{{ 'Повторить формирование протокола' if f.meeting_state=='failed' else 'Сформировать протокол по TXT' }}</button>
+      </form>{% endif %}
       {% if f.state == 'failed' %}<form method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ f.id }}">
         <button class="secondary" name="action" value="retry">Повторить обработку</button>
-      </form>{% endif %}</td><td data-label="Выходной файл">{{ f.output_name or '—' }}</td></tr>
+      </form>{% endif %}</td><td data-label="Выходной файл">{{ f.output_name or '—' }}
+      {% if f.protocol_file %}<br>{{ f.protocol_file }}{% endif %}{% if f.map_file %}<br>{{ f.map_file }}{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table>
   {% elif file_query or file_state or file_page>1 %}<p role="status">Файлы не найдены.</p>{% else %}<p>Обнаруженные записи появятся здесь после обхода папки.</p>{% endif %}

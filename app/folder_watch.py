@@ -186,12 +186,19 @@ def observe(db, rule, snapshots, now, interval):
 
 
 def check_outputs(db, rule, seen, secret, root, now):
-    items = db.execute("""SELECT id,state,name,stamp,output_stamp,published_sha,result_stamp,output_name,error,source_sha
-                          FROM watch_files WHERE rule_id=? AND state IN ('done','existing','conflict')
-                          ORDER BY id""", (rule["id"],)).fetchall()
+    items = db.execute("""
+        SELECT f.id,f.state,f.name,f.stamp,f.output_stamp,f.published_sha,f.result_stamp,
+            f.output_name,f.error,f.source_sha,m.protocol_file,
+            CASE WHEN m.map_html IS NOT NULL THEN m.map_file END AS map_file
+        FROM watch_files f LEFT JOIN meeting_outputs m ON m.watch_id=f.id
+            AND m.stamp=f.stamp AND m.state='done' AND m.analysis_revision=? AND m.watch_output_name=f.output_name
+        WHERE f.rule_id=? AND f.state IN ('done','existing','conflict')
+        ORDER BY f.id
+        """, (meeting_store.ANALYSIS_REVISION, rule["id"])).fetchall()
     if not items:
         return
     with storage(db, rule, secret, root, output=True) as destination:
+        html_names = None
         for item in items:
             try:
                 output = destination.stat(item["output_name"])
@@ -233,6 +240,11 @@ def check_outputs(db, rule, seen, secret, root, now):
                            error="TXT изменён вне IS Manager. Для восстановления переименуйте или удалите его.")
                     continue
                 change(db, item, now, output_stamp=out_stamp)
+            if item["protocol_file"]:
+                if html_names is None:
+                    html_names = destination.html_names()
+                if any(item[key] and item[key].casefold() not in html_names for key in ("protocol_file", "map_file")):
+                    meeting_store.restore_watch(db, item["id"], item["stamp"])
 
 
 def scan_once(db, secret, root=None, *, now=None, interval=INTERVAL, kind="transcription"):
@@ -505,12 +517,13 @@ def publish_meeting(db, item, protocol_html, map_html, secret, root=None):
             return False
     name = recording["output_name"]
     stem = Path(name).stem
-    version = digest(f"{watch_id}:{stamp}")[:12]
+    tracked = db.execute("""SELECT protocol_file,protocol_sha,map_file,map_sha FROM meeting_outputs
+                           WHERE watch_id=? AND stamp=? AND watch_output_name=?""", (watch_id, stamp, name)).fetchone()
     with storage(db, rule, secret, root, output=True) as destination:
         saved = destination.stat(name)
         if signature(saved) != recording["output_stamp"] and digest(destination.read_text(name)) != recording["published_sha"]:
             return False
-        for kind, html in (("Протокол", protocol_html), ("Карта встречи", map_html)):
+        for kind, label, html in (("protocol", "Протокол", protocol_html), ("map", "Карта встречи", map_html)):
             if html is None:
                 continue
             if not same_route(rule, current_rule(db, rule["id"])) or not db.execute(
@@ -519,15 +532,44 @@ def publish_meeting(db, item, protocol_html, map_html, secret, root=None):
                 (watch_id, stamp, stamp, name, recording["published_sha"]),
             ).fetchone():
                 return False
-            for token in ("", "." + version):
-                suffix = f".{kind}{token}.html"
+            current_sha = digest(html)
+
+            def html_name(token=""):
+                suffix = f".{label}{token}.html"
                 base = stem.encode("utf-8")[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore")
+                return base + suffix
+
+            version = digest(f"{watch_id}:{stamp}:{current_sha}")[:12]
+            candidates = {html_name(): "", html_name("." + version): ""}
+            if tracked and (previous_sha := tracked[f"{kind}_sha"]):
+                previous_name = tracked[f"{kind}_file"]
+                if not previous_name:
+                    legacy_name = html_name("." + digest(f"{watch_id}:{stamp}")[:12])
+                    try:
+                        previous_name = legacy_name if destination.output_hash(legacy_name) == previous_sha else html_name()
+                    except (FileNotFoundError, FileExistsError):
+                        previous_name = html_name()
+                candidates = {previous_name: previous_sha, **{key: "" for key in candidates if key != previous_name}}
+            for filename, previous_sha in candidates.items():
                 try:
-                    destination.publish_html(base + suffix, html)
+                    previous = None
+                    if previous_sha and previous_sha != current_sha:
+                        try:
+                            previous = stat_or_none(destination, filename)
+                        except ValueError:
+                            continue
+                        if previous and destination.output_hash(filename) != previous_sha:
+                            previous = None
+                    sha = destination.publish_html(
+                        filename, html, previous_sha256=previous_sha if previous else None,
+                        previous_document=previous,
+                    )
+                    meeting_store.track_watch_file(db, watch_id, stamp, name, kind, filename, sha)
                     break
                 except FileExistsError:
-                    if token:
-                        raise
+                    continue
+            else:
+                raise FileExistsError("Место для HTML занято другими файлами.")
     return True
 
 

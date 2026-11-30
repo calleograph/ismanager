@@ -2,7 +2,7 @@
  *   • во встроенном окне страницы встречи (iframe с sandbox без allow-same-origin): данные приходят через postMessage от страницы, действия
  *     («перейти к реплике», «сохранить правку», «скопировать итоги») уходят ей же — у самого окна нет ни cookie, ни доступа к API;
  *   • как самостоятельный HTML-файл (выгрузка): данные лежат в <script type="application/json" id="ismanager-map-data">, файл открывается без сервера.
- * Порядок чтения: итог встречи и показатели → темы (поиск, фильтры, шкала) → содержимое темы; отдельные режимы «Решения и задачи» и «Обзор встречи».
+ * Порядок чтения: итог встречи и показатели → темы (поиск, фильтры, шкала) → содержимое темы; отдельные режимы «Результаты» и «Обзор встречи».
  * Все тексты данных вставляются только как текст (textContent): внедрить HTML/JS через стенограмму или ответ модели нельзя. */
 (function (root) {
   "use strict";
@@ -10,7 +10,7 @@
   // ------------------------------------------------------------------ чистые функции (проверяются тестами)
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   function clockOffset(sec) {
-    sec = Math.max(0, Math.round(sec));
+    sec = Math.max(0, Math.floor(sec));
     return pad(Math.floor(sec / 3600)) + ":" + pad(Math.floor(sec % 3600 / 60)) + ":" + pad(sec % 60);
   }
   function duration(sec) {
@@ -100,9 +100,16 @@
     return out;
   }
 
-  function topicSpan(t) { return [t.segments[0].start_s, t.segments[t.segments.length - 1].end_s]; }
+  function topicSpan(t) {
+    return t.segments.length ? [t.segments[0].start_s, t.segments[t.segments.length - 1].end_s] : [];
+  }
 
-  var KINDS = ["decisions", "tasks", "proposals", "questions"];
+  var KIND_TITLE = {
+    decisions: "Принятые решения", tasks: "Дальнейшие действия", requirements: "Требования",
+    constraints: "Условия и ограничения", facts: "Существенные факты", risks: "Риски",
+    proposals: "Предложения к обсуждению", questions: "Открытые вопросы"
+  };
+  var KINDS = Object.keys(KIND_TITLE);
   function items(t, kind) { return (t && t[kind]) || []; }
 
   /* Подходит ли тема под поиск, категорию и участника. Поиск — по названию, сути, заметке, пунктам и именам (без учёта регистра и «ё»). */
@@ -113,7 +120,7 @@
     var q = norm(f.q).trim();
     if (!q) return true;
     var hay = [t.title, t.ai_title, t.summary, t.note].concat(t.speakers.map(function (s) { return s.name; }));
-    KINDS.forEach(function (k) { items(t, k).forEach(function (i) { hay.push(i.text, i.assignee); }); });
+    KINDS.forEach(function (k) { items(t, k).forEach(function (i) { hay.push(i.text, i.assignee, i.deadline); }); });
     var text = norm(hay.join(" \u0001 "));
     return q.split(/\s+/).every(function (w) { return text.indexOf(w) >= 0; });
   }
@@ -121,22 +128,28 @@
   function sortTopics(topics, mode) {
     var list = topics.slice();
     if (mode === "long") list.sort(function (a, b) { return b.total_s - a.total_s; });
-    else if (mode === "items") list.sort(function (a, b) { return weight(b) - weight(a) || a.segments[0].start_s - b.segments[0].start_s; });
-    else list.sort(function (a, b) { return a.segments[0].start_s - b.segments[0].start_s; });
+    else if (mode === "items") list.sort(function (a, b) { return weight(b) - weight(a) || order(a) - order(b); });
+    else list.sort(function (a, b) { return order(a) - order(b); });
     return list;
     function weight(t) { return items(t, "decisions").length * 3 + items(t, "tasks").length * 2 + items(t, "questions").length; }
+    function order(t) { return t.position || topicSpan(t)[0] || 0; }
   }
 
   /* Все решения, задачи, предложения и вопросы встречи в одном месте: [{item, topic}] по времени; topic = null — пункт вне тем. */
   function collect(data) {
-    var out = { decisions: [], tasks: [], proposals: [], questions: [] };
+    var out = {};
+    KINDS.forEach(function (k) { out[k] = []; });
     data.topics.forEach(function (t) { KINDS.forEach(function (k) { items(t, k).forEach(function (i) { out[k].push({ item: i, topic: t }); }); }); });
     var un = data.unassigned || {};
     KINDS.forEach(function (k) {
       (un[k] || []).forEach(function (i) { out[k].push({ item: i, topic: null }); });
-      out[k].sort(function (a, b) { return (a.item.sec == null ? 1e9 : a.item.sec) - (b.item.sec == null ? 1e9 : b.item.sec); });
+      out[k].sort(function (a, b) { return order(a.item) - order(b.item); });
     });
     return out;
+    function order(i) {
+      if (i.sources && i.sources.length) return i.sources[0].num;
+      return i.sec == null ? Number.MAX_SAFE_INTEGER : i.sec;
+    }
   }
 
   function counts(data) {
@@ -150,7 +163,7 @@
 
   /* Итог встречи: из карты (вывод модели по проверенным пунктам), у старых карт — по числу пунктов. */
   function outcome(data) {
-    if (data.outcome && data.outcome.text) return data.outcome;
+    if (data.outcome && (data.outcome.text || data.schema === 2)) return data.outcome;
     var n = counts(data);
     if (!n.decisions && !n.tasks) return { text: "Решений и поручений в стенограмме не зафиксировано." + (n.questions ? " Остались открытые вопросы." : ""), basis: "code" };
     return { text: "Зафиксировано решений: " + n.decisions + ", поручений: " + n.tasks + ", открытых вопросов: " + n.questions + ".", basis: "code" };
@@ -162,7 +175,7 @@
     L.push("Карта встречи — " + m.title);
     if (m.timed) L.push(clockOffset(0) + "–" + clockOffset(m.duration_s) + " (" + duration(m.duration_s) + ")");
     L.push("");
-    L.push("Итог: " + outcome(data).text);
+    if (outcome(data).text) L.push("Итог: " + outcome(data).text);
     if (data.highlights && data.highlights.length) {
       L.push("", "Главное за встречу:", data.highlights.join("\n"));
     }
@@ -171,10 +184,13 @@
       L.push(""); L.push(title + ":");
       list.forEach(function (x, i) { L.push((i + 1) + ". " + fmt(x.item)); });
     }
-    block("Решения", c.decisions, function (i) { return i.text; });
-    block("Задачи", c.tasks, function (i) { return i.text; });
-    block("Предложения к обсуждению", c.proposals, function (i) { return i.text; });
-    block("Вопросы для уточнения", c.questions, function (i) { return i.text; });
+    KINDS.forEach(function (kind) {
+      block(KIND_TITLE[kind], c[kind], function (i) {
+        var owner = kind === "tasks" ? " Ответственный — " + (i.assignee || "требует уточнения") + "." : "";
+        var due = kind === "tasks" || i.deadline ? " Срок — " + (i.deadline || "не указан") + "." : "";
+        return i.text + owner + due;
+      });
+    });
     L.push(""); L.push("Сформировано по стенограмме. Сверяйте важные пункты с репликами.");
     return L.join("\n");
   }
@@ -190,11 +206,11 @@
   }
 
   function relatedPairs(topics) {
-    var seen = {}, out = [];
+    var seen = new Set(), out = [];
     topics.forEach(function (t) {
       (t.related || []).forEach(function (id) {
-        var key = t.id < id ? t.id + "|" + id : id + "|" + t.id;
-        if (!seen[key] && topics.some(function (o) { return o.id === id; })) { seen[key] = true; out.push([t.id, id]); }
+        var key = JSON.stringify(t.id < id ? [t.id, id] : [id, t.id]);
+        if (!seen.has(key) && topics.some(function (o) { return o.id === id; })) { seen.add(key); out.push([t.id, id]); }
       });
     });
     return out;
@@ -209,7 +225,7 @@
   // ------------------------------------------------------------------ отображение
   var STATE = { data: null, meta: null, canEdit: false, standalone: false, selected: null, tab: "topic", q: "", cat: null, person: null, sort: "time", editing: false, tip: null };
   var app, UI = {};
-  var TABS = [["topic", "Тема"], ["outcomes", "Решения и задачи"], ["overview", "Обзор встречи"]];
+  var TABS = [["topic", "Тема"], ["outcomes", "Результаты"], ["overview", "Обзор встречи"]];
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -254,7 +270,7 @@
   function select(id, opts) {
     STATE.selected = id; STATE.editing = false; STATE.tab = "topic";
     updateNav(); updateMain();
-    if (opts && opts.scroll !== false && narrow()) scrollToMain();
+    if ((!opts || opts.scroll !== false) && narrow()) scrollToMain();
   }
   function scrollToMain() {
     var top = UI.main.getBoundingClientRect().top + (root.scrollY || 0);
@@ -304,21 +320,22 @@
     var d = STATE.data, n = counts(d), o = outcome(d), m = d.meeting;
     var box = el("section", "kpi");
     box.setAttribute("aria-label", "Итог встречи");
-    var major = el("div", "tile major");
-    add(major, el("div", "eyebrow", "Главное за встречу"), el("p", "headline", o.text),
-        el("span", "badge " + (o.basis === "ai" ? "ai" : "plain"), o.basis === "ai" ? "Вывод модели по проверенным пунктам — сверяйте с репликами" : "Собрано по числу проверенных пунктов"));
-    box.appendChild(major);
-    function tile(k, v, s, tip, zero) {
-      var t = el("div", "tile" + (zero ? " zero" : ""));
-      add(t, el("div", "k", k), el("div", "v", String(v)), el("div", "s", s));
+    if (o.text) {
+      var major = el("div", "tile major");
+      add(major, el("div", "eyebrow", "Главное за встречу"), el("p", "headline", o.text));
+      box.appendChild(major);
+    }
+    function tile(k, v, s, tip) {
+      var t = el("div", "tile");
+      add(t, el("div", "k", k), el("div", "v", String(v)), s ? el("div", "s", s) : null);
       if (tip) t.title = tip;
       box.appendChild(t);
     }
-    if (m.timed) tile("Длительность", duration(m.duration_s), range(0, m.duration_s), "По времени записи");
-    tile("Темы", n.topics, n.returns ? n.returns + " " + plural(n.returns, "с возвратом", "с возвратом", "с возвратом") : "без возвратов", "Смысловые темы; к теме «с возвратом» обращались несколько раз");
-    tile("Решения", n.decisions, n.decisions ? "подтверждены репликами" : (d.items_ready === false ? "ещё не выделены" : "не зафиксировано"), "Только принятые решения; предложения — отдельно", !n.decisions);
-    tile("Задачи", n.tasks, n.tasks ? "подтверждены репликами" : "не выделены", "Дальнейшие действия, названные на встрече", !n.tasks);
-    tile("Вопросы для уточнения", n.questions, n.proposals ? n.proposals + " " + plural(n.proposals, "предложение", "предложения", "предложений") + " без согласования" : (n.questions ? "требуют решения" : "нет"), "Вопросы без окончательного ответа", !n.questions);
+    if (m.timed) tile("Длительность", duration(m.duration_s), range(0, m.duration_s), "По временным меткам стенограммы");
+    if (n.topics) tile("Темы", n.topics, m.timed && n.returns ? n.returns + " с несколькими фрагментами" : "");
+    if (n.decisions) tile("Решения", n.decisions, "принятые на встрече");
+    if (n.tasks) tile("Задачи", n.tasks, "дальнейшие действия");
+    if (n.questions) tile("Открытые вопросы", n.questions, "требуют уточнения");
 
     return box;
   }
@@ -328,7 +345,7 @@
     var d = STATE.data, total = Math.max(d.meeting.duration_s, 1);
     var sec = el("section", "card tlc");
     var head = el("div", "card-h");
-    add(head, el("h2", "", "Ход встречи"), el("span", "muted small noprint", "длина участка — время обсуждения; нажмите, чтобы открыть тему"));
+    add(head, el("h2", "", "Фрагменты по времени"), el("span", "muted small noprint", "Нажмите на фрагмент, чтобы открыть тему"));
     sec.appendChild(head);
     var bar = el("div", "tl"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Шкала времени встречи");
     UI.segs = [];
@@ -339,7 +356,7 @@
       s.style.left = b.left + "%"; s.style.width = b.width + "%";
       s.setAttribute("aria-label", t.title + ", " + range(b.start, b.end) + ", " + duration(b.end - b.start));
       s.addEventListener("click", function () { select(t.id); });
-      hover(s, function () { return [t.title, range(b.start, b.end) + " · " + duration(b.end - b.start), catLabel(t.category) + (t.segments.length > 1 ? " · возвращались к теме" : "")]; });
+      hover(s, function () { return [t.title, range(b.start, b.end) + " · " + duration(b.end - b.start), catLabel(t.category)]; });
       UI.segs.push({ node: s, topic: t });
       bar.appendChild(s);
     });
@@ -433,7 +450,7 @@
     var body = el("span", "tb");
     add(body, el("span", "name", t.title));
     var meta = el("span", "tm");
-    add(meta, STATE.data.meeting.timed ? el("span", "", clockAt(a[0]) + " · " + duration(t.total_s)) : null, el("span", "cat", catLabel(t.category)),
+    add(meta, a.length ? el("span", "", clockAt(a[0]) + " · " + duration(t.total_s)) : null, el("span", "cat", catLabel(t.category)),
         t.segments.length > 1 ? el("span", "ret", "↻ " + t.segments.length + " " + plural(t.segments.length, "участок", "участка", "участков")) : null);
     body.appendChild(meta);
     var tags = el("span", "tags");
@@ -448,7 +465,7 @@
   }
 
   function updateNav() {
-    var d = STATE.data, list = visible(), shown = {}, hadFocus = UI.list.contains(document.activeElement);
+    var d = STATE.data, list = visible(), shown = Object.create(null), hadFocus = UI.list.contains(document.activeElement);
     list.forEach(function (t) { shown[t.id] = true; });
     UI.count.textContent = filtering() ? list.length + " из " + d.topics.length : d.topics.length + " " + plural(d.topics.length, "тема", "темы", "тем");
     UI.reset.hidden = !filtering();
@@ -509,40 +526,46 @@
     return s;
   }
 
+  function evidence(sources) {
+    var list = el("details", "evidence");
+    var numbers = sources.map(function (x) { return x.num; }).filter(Boolean);
+    var title = numbers.length === 1 ? "Фрагмент " : "Фрагменты ";
+    list.appendChild(el("summary", "", numbers.length ? title + numbers.join(", ") : "Фрагменты стенограммы"));
+    sources.forEach(function (source) {
+      var entry = el("div", "quote");
+      add(entry, when(source.sec, source.num ? "фрагмент " + source.num : source.speaker, source.segment_id),
+          source.sec == null && source.num ? el("span", "src static", "Фрагмент " + source.num) : null,
+          source.quote ? el("blockquote", "", source.quote) : null);
+      list.appendChild(entry);
+    });
+    return list;
+  }
+
   /* Пункт: формулировка, для задачи — ответственный и срок (неизвестное так и названо), основание (время, кто сказал, цитата), тема. */
   function point(kind, it, topic, showTopic) {
     var p = el("div", "point " + kind);
     add(p, el("span", "dot"));
     var body = el("div", "pbody");
     body.appendChild(el("p", "ptext", it.text));
-    if (kind === "tasks" && (it.assignee || it.deadline)) {
+    if (kind === "tasks" || it.deadline) {
       var who = el("div", "pmeta");
-      add(who, el("span", it.assignee ? "" : "unk", "Ответственный: " + (it.assignee || "не назван")), el("span", it.deadline ? "" : "unk", "Срок: " + (it.deadline || "не назван")));
+      add(who, kind === "tasks" ? el("span", it.assignee ? "" : "unk", "Ответственный — " + (it.assignee || "требует уточнения")) : null,
+          el("span", it.deadline ? "" : "unk", "Срок — " + (it.deadline || "не указан")));
       body.appendChild(who);
     }
-    var src = el("div", "psrc");
-    add(src, el("span", "badge ok", "есть реплика-основание"), when(it.sec, it.speaker, it.segment_id));
-    if (showTopic) {
-      if (topic) src.appendChild(btn("Тема: " + topic.title, "linkbtn", function () { select(topic.id); }));
-      else src.appendChild(el("span", "muted small", "вне выделенных тем"));
+    if (showTopic && topic) body.appendChild(btn("Тема: " + topic.title, "linkbtn", function () { select(topic.id); }));
+    if (it.sources && it.sources.length) {
+      body.appendChild(evidence(it.sources));
+    } else if (it.quote || it.sec != null) {
+      body.appendChild(evidence([it]));
     }
-    body.appendChild(src);
-    if (it.quote) body.appendChild(el("blockquote", "", "«" + it.quote + "»"));
     p.appendChild(body);
     return p;
   }
 
-  var KIND_TITLE = { decisions: "Принятые решения", tasks: "Задачи и поручения", proposals: "Предложено, но не согласовано", questions: "Вопросы для уточнения" };
-  var KIND_HINT = {
-    decisions: "Участники договорились — есть реплика, где решение принято.",
-    tasks: "Дальнейшие действия, названные в стенограмме.",
-    proposals: "Идеи и варианты, высказанные во время обсуждения.",
-    questions: "Вопросы из стенограммы, которые стоит уточнить при сверке итогов."
-  };
-
   function topicView(t) {
     var d = STATE.data, box = el("article", "detail");
-    if (!t) { box.appendChild(el("p", "empty", "Выберите тему слева или участок на шкале — здесь появятся её суть, решения, задачи, участники и реплики.")); return box; }
+    if (!t) { box.appendChild(el("p", "empty", d.topics.length ? "Выберите тему в списке." : "Темы встречи не выделены.")); return box; }
     if (narrow()) box.appendChild(btn("← К списку тем", "linkbtn back noprint", scrollToNav));
     var order = sortTopics(d.topics, "time").map(function (x) { return x.id; });
     var top = el("div", "dt-top");
@@ -552,37 +575,47 @@
     if (STATE.canEdit && !STATE.standalone && !STATE.editing) top.appendChild(btn("Править", "btn small noprint", function () { STATE.editing = true; updateMain(); }));
     box.appendChild(top);
     if (t.edited && t.ai_title && t.ai_title !== t.title) box.appendChild(el("p", "note", "Название изменено пользователем. У модели было: «" + t.ai_title + "»."));
-    var pills = el("div", "pills");
-    add(pills, el("span", "pill", t.segments.length > 1 ? t.segments.length + " " + plural(t.segments.length, "участок", "участка", "участков") + " · с " + clockAt(t.segments[0].start_s) : range(t.segments[0].start_s, t.segments[0].end_s)),
-        el("span", "pill", duration(t.total_s)), t.speakers.length ? el("span", "pill", t.speakers.length + " " + plural(t.speakers.length, "участник", "участника", "участников")) : null);
-    if (d.meeting.timed) box.appendChild(pills);
+    if (t.segments.length) {
+      var pills = el("div", "pills");
+      var times = topicSpan(t);
+      add(pills, el("span", "pill", t.segments.length > 1 ? "Первый фрагмент с " + clockAt(times[0]) : range(times[0], times[1])),
+          el("span", "pill", duration(t.total_s)));
+      box.appendChild(pills);
+    }
     if (STATE.editing) { box.appendChild(editor(t)); return box; }
     if (t.note) { var n = el("div", "usernote"); add(n, el("span", "badge user", "Заметка пользователя"), el("p", "", t.note)); box.appendChild(n); }
     if (t.summary) {
       var s = section("Суть обсуждения");
-      add(s, el("p", "summary", t.summary), el("span", "badge plain", "Фрагменты стенограммы"));
+      s.appendChild(el("p", "summary", t.summary));
       box.appendChild(s);
     }
-    var any = false;
-    ["decisions", "tasks", "proposals", "questions"].forEach(function (k) {
+    KINDS.forEach(function (k) {
       var list = items(t, k);
       if (!list.length) return;
-      any = true;
       var s = section(KIND_TITLE[k], list.length);
       list.forEach(function (it) { s.appendChild(point(k, it, t, false)); });
       box.appendChild(s);
     });
-    if (!any) box.appendChild(el("p", "note", d.items_ready === false ? "Решения и задачи выделяются вместе с картой — переформируйте её, чтобы они появились." : "В этой теме решений, задач и открытых вопросов не выделено."));
+    var parent = t.parent && topicById(t.parent);
+    var children = d.topics.filter(function (x) { return x.parent === t.id; });
+    if (parent) box.appendChild(btn("Часть темы «" + parent.title + "»", "linkbtn", function () { select(parent.id); }));
+    if (children.length) {
+      var subs = section("Подтемы");
+      var groups = el("div", "chips");
+      children.forEach(function (x) { groups.appendChild(btn(x.title, "conn c-" + x.category, function () { select(x.id); })); });
+      subs.appendChild(groups);
+      box.appendChild(subs);
+    }
     if (t.members && t.members.length) {
       var mm = section("Короткие темы внутри", t.members.length);
       var ul = el("ul", "members");
       t.members.forEach(function (x) { var li = el("li"); add(li, el("b", "", x.title), document.createTextNode((d.meeting.timed ? " · " + range(x.start_s, x.end_s) : "") + (x.summary ? " — " + x.summary : ""))); ul.appendChild(li); });
       mm.appendChild(ul); box.appendChild(mm);
     }
-    var w = section(t.segments.length > 1 ? "Когда обсуждали — возвращались к теме" : "Когда обсуждали");
+    var w = section("Время фрагментов");
     var chips = el("div", "chips");
     t.segments.forEach(function (x) { chips.appendChild(when(x.start_s, "до " + clockAt(x.end_s) + ", " + duration(x.end_s - x.start_s))); });
-    w.appendChild(chips); if (d.meeting.timed) box.appendChild(w);
+    w.appendChild(chips); if (t.segments.length) box.appendChild(w);
     if (t.speakers.length) {
       var p = section("Кто участвовал");
       var pl = el("div", "chips");
@@ -590,17 +623,16 @@
       p.appendChild(pl); box.appendChild(p);
     }
     if (t.sources && t.sources.length) {
-      var so = section("Подтверждающие реплики");
-      t.sources.forEach(function (x) { var r = el("div", "quote"); add(r, x.quote ? el("p", "", "«" + x.quote + "»") : null, when(x.sec, x.speaker, x.segment_id)); so.appendChild(r); });
+      var so = section("Источники по теме");
+      so.appendChild(evidence(t.sources));
       box.appendChild(so);
     }
     var rel = (t.related || []).map(topicById).filter(Boolean);
     if (rel.length) {
       var rl = section("Связанные обсуждения");
       var ch = el("div", "chips");
-      rel.forEach(function (o) { var b = btn("", "conn c-" + o.category, function () { select(o.id); }); add(b, el("i", "dot"), document.createTextNode(o.title + (d.meeting.timed ? " · " + clockAt(o.segments[0].start_s) : ""))); ch.appendChild(b); });
+      rel.forEach(function (o) { var b = btn("", "conn c-" + o.category, function () { select(o.id); }); add(b, el("i", "dot"), document.createTextNode(o.title)); ch.appendChild(b); });
       rl.appendChild(ch);
-      rl.appendChild(el("p", "note", "Связь — общий предмет обсуждения (по смыслу названий и сути), а не соседство по времени."));
       box.appendChild(rl);
     }
     return box;
@@ -625,35 +657,34 @@
     return f;
   }
 
-  function outcomesView() {
+  function outcomesView(ignoreFilters) {
     var d = STATE.data, c = collect(d), box = el("article", "outcomes");
-    var shown = {}; visible().forEach(function (t) { shown[t.id] = true; });
+    var activeFilters = !ignoreFilters && filtering();
+    var shown = new Set(visible().map(function (t) { return t.id; }));
     var q = norm(STATE.q).trim();
     function keep(x) {
-      if (!filtering()) return true;
-      if (x.topic) return !!shown[x.topic.id];
+      if (!activeFilters) return true;
+      if (x.topic) return shown.has(x.topic.id);
       return !STATE.cat && !STATE.person && !!q && norm(x.item.text).indexOf(q) >= 0;
     }
-    add(box, el("div", "kicker", "Результат встречи"), el("h2", "dt-title", "Решения и дальнейшие действия"));
-    box.appendChild(el("p", "muted", filtering() ? "Показаны пункты тем, подходящих под поиск и фильтры." : "Все результаты встречи в одном месте. Повторы между частями встречи объединены; у каждого пункта — реплика-основание."));
+    add(box, el("h2", "dt-title", "Результаты обсуждения"));
     var empty = true;
-    ["decisions", "tasks", "proposals", "questions"].forEach(function (k) {
+    KINDS.forEach(function (k) {
       var list = c[k].filter(keep);
-      if (k === "proposals" && !list.length) return;
+      if (!list.length) return;
       var s = section(KIND_TITLE[k], list.length);
       s.classList.add("group-" + k);
-      s.appendChild(el("p", "hint", KIND_HINT[k]));
-      if (!list.length) s.appendChild(el("p", "empty small", k === "decisions" ? "Принятых решений не зафиксировано." : k === "tasks" ? "Задач не поставлено." : "Открытых вопросов нет."));
       list.forEach(function (x) { s.appendChild(point(k, x.item, x.topic, true)); empty = false; });
       box.appendChild(s);
     });
-    if (empty && d.items_ready === false) box.appendChild(el("p", "note", "Эта карта построена без решений и задач. Переформируйте её — они появятся вместе с цитатами-основаниями."));
+    if (empty) box.appendChild(el("p", "empty small", activeFilters ? "По выбранным фильтрам ничего не найдено." : "Отдельных пунктов в стенограмме не выделено."));
     return box;
   }
 
   function overviewView() {
-    var d = STATE.data, box = el("article", "overview"), total = Math.max(1, d.meeting.duration_s);
-    add(box, el("div", "kicker", "Общая картина"), el("h2", "dt-title", "Как прошла встреча"), el("p", "summary", outcome(d).text));
+    var d = STATE.data, box = el("article", "overview");
+    add(box, el("h2", "dt-title", "Как прошла встреча"),
+        outcome(d).text ? el("p", "summary", outcome(d).text) : null);
     if (d.highlights && d.highlights.length) {
       var highlights = section("Главное за встречу"), list = el("ul");
       d.highlights.forEach(function (quote) { list.appendChild(el("li", "", quote)); });
@@ -661,7 +692,7 @@
     }
     // последовательность обсуждения по категориям
     var fl = flow(d.topics).filter(function (x) { return x.len >= 30; });
-    if (d.meeting.timed && fl.length > 1) {
+    if (d.meeting.timed && d.schema !== 2 && fl.length > 1) {
       var fs = section("Последовательность обсуждения");
       var fw = el("div", "flow");
       fl.slice(0, 14).forEach(function (x, i) { if (i) fw.appendChild(el("b", "", "›")); var sp = el("span", "c-" + x.cat); add(sp, el("i", "dot"), document.createTextNode(catLabel(x.cat) + " · " + duration(x.len))); fw.appendChild(sp); });
@@ -671,19 +702,19 @@
     var by = {};
     d.topics.forEach(function (t) { by[t.category] = (by[t.category] || 0) + t.total_s; });
     var cats = Object.keys(by).sort(function (a, b) { return by[b] - by[a]; });
-    var cs = section(d.meeting.timed ? "Время по категориям" : "Темы по категориям");
+    var cs = section("Темы по категориям");
     var bar = el("div", "stack");
     cats.forEach(function (c) { var s = el("span", "c-" + c); s.style.flex = String(by[c]); s.title = catLabel(c) + " · " + duration(by[c]); bar.appendChild(s); });
-    if (d.meeting.timed) cs.appendChild(bar);
+    if (d.meeting.timed && d.schema !== 2) cs.appendChild(bar);
     var rows = el("div", "rows");
     cats.forEach(function (c) {
       var n = d.topics.filter(function (t) { return t.category === c; }).length;
       var r = btn("", "crow c-" + c + (STATE.cat === c ? " on" : ""), function () { STATE.cat = STATE.cat === c ? null : c; STATE.tab = "topic"; updateNav(); var f = visible()[0]; if (f) select(f.id, { scroll: false }); else updateMain(); });
-      add(r, el("i", "dot"), el("span", "cl", catLabel(c)), el("span", "muted", n + " " + plural(n, "тема", "темы", "тем")), d.meeting.timed ? el("b", "", duration(by[c]) + " · " + Math.round(by[c] / total * 100) + "%") : null);
+      add(r, el("i", "dot"), el("span", "cl", catLabel(c)), el("span", "muted", n + " " + plural(n, "тема", "темы", "тем")));
       r.title = "Показать темы этой категории";
       rows.appendChild(r);
     });
-    cs.appendChild(rows); box.appendChild(cs);
+    cs.appendChild(rows); if (cats.length) box.appendChild(cs);
     // активность участников
     if (d.speakers.length) {
       var ps = section("Активность участников");
@@ -714,8 +745,8 @@
       rs.appendChild(ul); box.appendChild(rs);
     }
     // площадь тем (вспомогательно)
-    var ts = section("Площадь тем по времени");
-    ts.appendChild(el("p", "hint", "Площадь блока отражает продолжительность обсуждения. Для чтения удобнее список тем слева; здесь видно соотношение."));
+    var ts = section("Длительность фрагментов по темам");
+    ts.appendChild(el("p", "hint", "Площадь блока соответствует суммарному времени фрагментов, привязанных к теме."));
     var tm = el("div", "tm");
     ts.appendChild(tm); if (d.meeting.timed) box.appendChild(ts);
     UI.tmFill = !d.meeting.timed ? null : function () {
@@ -738,8 +769,7 @@
     var meta = STATE.meta || {};
     var q = section("Достоверность");
     var ql = el("ul", "facts");
-    add(ql, el("li", "", d.meeting.timed ? "Время тем и цитаты взяты из стенограммы." : "Временных меток в стенограмме нет. Темы расположены по порядку обсуждения."),
-        el("li", "", "Решения, задачи, предложения и вопросы привязаны к репликам без распределения по участникам."),
+    add(ql, el("li", "", d.meeting.timed ? "Временные метки и цитаты взяты из стенограммы." : "По умолчанию темы расположены по порядку обсуждения. Фрагменты пронумерованы в порядке стенограммы."),
         meta.coverage_pct != null ? el("li", "", "Разобрано стенограммы: " + meta.coverage_pct + "%.") : null,
         meta.anonymized ? el("li", "", "Карта построена по обезличенной стенограмме: имена и другие персональные данные заменены обозначениями.") : null);
     q.appendChild(ql); box.appendChild(q);
@@ -749,14 +779,14 @@
   function footer() {
     var meta = STATE.meta || {}, f = el("footer", "ft");
     (meta.warnings || []).forEach(function (w) { f.appendChild(el("div", "warn", w)); });
-    f.appendChild(el("div", "", "Карта — аналитическое представление стенограммы, а не протокол. Важное сверяйте с подтверждающими репликами."));
+    f.appendChild(el("div", "", "Важные пункты можно сверить по приведённым фрагментам стенограммы."));
     return f;
   }
 
   /* Печать: вместо интерактивной части — итог, все результаты и все темы подряд (собирается перед печатью и убирается после). */
   function printAll() {
     var box = el("div", "printall");
-    box.appendChild(outcomesView());
+    box.appendChild(outcomesView(true));
     sortTopics(STATE.data.topics, "time").forEach(function (t) { var a = topicView(t); a.classList.add("ptopic"); box.appendChild(a); });
     return box;
   }
@@ -785,7 +815,10 @@
   function load(payload) {
     var keepTab = STATE.data ? STATE.tab : "topic";
     STATE.data = payload.data; STATE.meta = payload.meta || null; STATE.canEdit = !!payload.canEdit; STATE.categories = payload.categories || null;
-    STATE.data.topics.forEach(function (t) { t.speakers = t.speakers || []; t.segments = t.segments && t.segments.length ? t.segments : [{ start_s: 0, end_s: t.total_s || 0 }]; });
+    STATE.data.topics.forEach(function (t) {
+      t.speakers = t.speakers || [];
+      t.segments = STATE.data.meeting.timed ? t.segments || [] : [];
+    });
     STATE.data.speakers = STATE.data.speakers || [];
     STATE.data.categories = STATE.data.categories || [];
     STATE.tab = keepTab; STATE.editing = false;

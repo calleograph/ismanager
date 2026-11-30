@@ -138,21 +138,23 @@ h2 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
 .badge.plain { background: var(--soft); color: var(--muted); }
 .badge.user { background: var(--gd-accent-soft); color: var(--gd-accent-ink); }
 .point { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--gd-radius-sm); background: var(--solid); }
-.point > .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 8px; background: var(--gd-ok); }
+.point > .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 8px; background: var(--accent); }
+.point.decisions > .dot { background: var(--gd-ok); }
 .point.tasks > .dot { background: var(--gd-warn); }
+.point.risks > .dot, .point.constraints > .dot { background: var(--gd-warn); }
 .point.proposals > .dot { background: transparent; border: 2px solid var(--gd-faint); }
-.point.questions > .dot { background: var(--accent); }
 .pbody { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
 .ptext { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
 .pmeta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
 .pmeta .unk { color: var(--muted); font-style: italic; }
-.psrc { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-blockquote { margin: 0; padding: 0 0 0 12px; border-left: 3px solid var(--line); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.evidence { font-size: 13px; color: var(--muted); }
+.evidence summary { width: fit-content; max-width: 100%; cursor: pointer; padding-block: 4px; color: var(--gd-accent-ink); overflow-wrap: anywhere; }
+.evidence .quote { margin-top: 6px; }
+.evidence blockquote { margin: 0; padding: 0; border: 0; font-size: 13px; overflow-wrap: anywhere; }
 .src { display: inline-flex; align-items: center; max-width: 100%; min-height: 28px; padding: 2px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--solid); font-size: 12px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 button.src:hover { border-color: var(--accent); color: var(--gd-accent-ink); }
 .src.static { background: var(--soft); }
 .quote { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--soft); border-radius: 0 10px 10px 0; }
-.quote p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .conn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 12px; border: 1px solid var(--bd); border-radius: 8px; background: var(--bg-c); color: var(--fg); font-size: 12px; text-align: left; overflow-wrap: anywhere; }
 .usernote { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--gd-radius-sm); background: var(--gd-accent-soft); }
 .usernote p { margin: 0; overflow-wrap: anywhere; }
@@ -162,10 +164,9 @@ button.src:hover { border-color: var(--accent); color: var(--gd-accent-ink); }
 .edit label { font-size: 12px; color: var(--muted); font-weight: 600; }
 .edit .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
-/* сводка «Решения и задачи»: плотный список вместо карточек — результат встречи читается за минуту */
+/* Сводка результатов: плотный список вместо карточек. */
 .outcomes .point { padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
 .outcomes .point:last-child { border-bottom: 0; }
-.outcomes blockquote { -webkit-line-clamp: 2; }
 
 /* обзор */
 .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

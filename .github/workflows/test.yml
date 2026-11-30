@@ -22,7 +22,7 @@ jobs:
       - run: pip install -r requirements.txt pytest playwright
       - run: python -m app.privacy.fetch_models "$PRIVACY_NLP_DIR"
       - run: python scripts/manage.py --help && bash -n install.sh && node --test tests/passgen.test.cjs
-      - run: python -m pytest -q tests
+      - run: CHROMIUM_PATH="$(command -v google-chrome)" python -m pytest -q tests
       - run: PYTHON=$(command -v python) tests/ldap/run.sh
       - run: PYTHON=$(command -v python) tests/active_directory/run.sh
       - run: CHROMIUM_PATH="$(command -v google-chrome)" python -m tests.live_web

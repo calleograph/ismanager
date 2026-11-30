@@ -13,9 +13,10 @@
     <a class="btn secondary" href="{{ url_for('.export_meeting', job_id=job.id, kind='map') }}" download data-meeting-map{% if not meeting or not meeting.has_map %} hidden{% endif %}>{{ icon('download') }} Скачать карту встречи (HTML)</a>
   </div>
   <form class="asr-toolbar" action="{{ url_for('.request_meeting', job_id=job.id) }}" method="post"
-        data-meeting-request{% if state not in ('missing', 'failed') %} hidden{% endif %}>
+        data-meeting-request{% if state not in ('missing', 'failed') and not (meeting and meeting.legacy) %} hidden{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button class="secondary" type="submit">{{ 'Повторить формирование' if state == 'failed' else 'Сформировать протокол' }}</button>
+    {% if meeting and meeting.legacy %}<input type="hidden" name="regenerate" value="1">{% endif %}
+    <button class="secondary" type="submit">{{ 'Пересобрать протокол' if meeting and meeting.legacy else 'Повторить формирование' if state == 'failed' else 'Сформировать протокол' }}</button>
   </form>
   {% if pending %}<noscript><a href="{{ url_for('.detail', job_id=job.id, _anchor='asr-meeting') }}">Обновить состояние протокола</a></noscript>{% endif %}
 </section>

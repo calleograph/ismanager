@@ -237,3 +237,27 @@ def test_old_watch_failure_can_be_found_and_retried(setup):
     retried = post(filtered, action="retry", file_id=failed)
     assert retried.status_code == 302 and "file_state=failed" in retried.location
     assert "Файлы не найдены" in client.get(retried.location).text
+
+
+def test_protocol_retry_in_rule_uses_saved_txt_and_keeps_recognition_done(setup):
+    app, client, post = setup
+    resource = post("/admin/storage/new", kind="local", name="Записи", path="Встречи").location
+    route = post("/admin/watches/new", name="Встречи", input_resource=resource.rsplit("/", 1)[1], enabled="on").location
+    with app.app_context(), get_db() as db:
+        rule_id = int(route.rsplit("/", 1)[1])
+        file_id = db.execute("""
+            INSERT INTO watch_files(rule_id,name,stamp,state,seen_since,updated,output_name,output_key,timed_text,result_stamp,published_sha)
+            VALUES (?,'meeting.wav','current','done',1,1,'meeting.txt','key','Учебная стенограмма','current','sha')
+            """, (rule_id,)).lastrowid
+        db.execute("""INSERT INTO meeting_outputs(watch_id,stamp,source,map_enabled,state,error)
+                      VALUES (?,'current','',0,'failed','Назначьте модель')""", (file_id,))
+
+    journal = client.get(route).text
+    assert "Назначьте модель" in journal and "Повторить формирование протокола" in journal
+    assert client.post(route, data={"action": "retry_protocol", "file_id": file_id}).status_code == 400
+    assert post(route, action="retry_protocol", file_id=file_id).status_code == 302
+    assert post(route, action="retry_protocol", file_id=file_id).status_code == 400
+    with app.app_context():
+        row = get_db().execute("""SELECT f.state,m.state,m.source FROM watch_files f JOIN meeting_outputs m ON m.watch_id=f.id
+                                  WHERE f.id=?""", (file_id,)).fetchone()
+        assert tuple(row) == ("done", "queued", "Учебная стенограмма")

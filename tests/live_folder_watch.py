@@ -19,6 +19,45 @@ from playwright.sync_api import expect, sync_playwright
 from tests.live_network import EXCEL_CSV, SAMPLE, docker, login, published_port, volatile_volume, wait_healthy
 
 
+MODEL_MARKER = "Проверка пилотной аудиозаписи"
+MODEL_FIXTURE = """
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Gateway(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        prompt = json.loads(request["messages"][-1]["content"])
+        assert request["model"] == "synthetic-protocol"
+        if "record" in prompt:
+            result = {"issues": []}
+        else:
+            assert prompt["sources"]
+            result = {
+                "title": "Проверка пилотной аудиозаписи",
+                "summary": "В записи зачитан тестовый текст.",
+                "topics": [{
+                    "id": "recording", "title": "Тест распознавания",
+                    "summary": "Зачитан контрольный текст.", "sources": [1],
+                    "phase": "", "parent": "", "related": [],
+                }],
+                "items": [{
+                    "kind": "fact", "topic": "recording", "text": "Прочитан контрольный текст.",
+                    "sources": [1], "due": "", "assignee": "",
+                }],
+            }
+        body = json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("0.0.0.0", 8000), Gateway).serve_forever()
+"""
+
+
 def eventually(check, seconds=180):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -32,6 +71,7 @@ def run(web_image, worker_image, model_volume):
     prefix = "ism-watch-test-" + secrets.token_hex(5)
     web, worker, dc = (prefix + "-" + part for part in ("web", "worker", "dc"))
     redactor, meetings = prefix + "-redactor", prefix + "-meetings"
+    gateway = prefix + "-model"
     data, watch = prefix + "-data", prefix + "-watch"
     fixture_image = "ismanager-ad-fixture:test"
     docker("build", "-q", "-t", fixture_image, str(Path(__file__).parent / "active_directory"))
@@ -44,6 +84,9 @@ def run(web_image, worker_image, model_volume):
             cleanup.callback(subprocess.run, ["docker", *args], check=False, capture_output=True)
         docker("network", "create", prefix)
         remove("network", "rm", prefix)
+        docker("run", "-d", "--name", gateway, "--network", prefix, "--network-alias", "model",
+               "--no-healthcheck", web_image, "python", "-c", MODEL_FIXTURE)
+        remove("rm", "-f", gateway)
         for volume in (data, watch):
             docker("volume", "create", volume)
             remove("volume", "rm", volume)
@@ -116,6 +159,26 @@ def run(web_image, worker_image, model_volume):
         smb_result = "/srv/watch-output/exports/Разговор.txt"
         local_stem, smb_stem = local_result.removesuffix(".txt"), smb_result.removesuffix(".txt")
         docker("exec", worker, "cp", "/tmp/sample.ogg", "/watch/incoming/Встреча.ogg")
+        eventually(lambda: exists(worker, local_result))
+
+        def protocol_failed():
+            assert page.goto(origin + local_rule).ok
+            return page.get_by_role("button", name="Повторить формирование протокола").count() == 1
+
+        eventually(protocol_failed)
+        assert not exists(worker, local_stem + ".Протокол.html")
+        docker("exec", web, "python", "-c", """
+import os
+from app import folder_watch, llm_catalog
+
+with folder_watch.connect('/data/ismanager.sqlite3') as db:
+    profile = llm_catalog.save_profile(db, os.environ['SECRET_KEY'], {
+        'name': 'Synthetic fixture', 'base_url': 'http://model:8000/v1',
+        'model': 'synthetic-protocol', 'allow_http': True, 'stream': False,
+    })
+    llm_catalog.save_settings(db, {'protocol': profile, 'summary': 'same', 'map': 'same'})
+""")
+        page.get_by_role("button", name="Повторить формирование протокола").click()
         eventually(lambda: exists(worker, local_stem + ".Протокол.html"))
         assert not exists(worker, local_stem + ".Карта встречи.html")
         docker("exec", web, "python", "-c", """
@@ -137,12 +200,16 @@ with sqlite3.connect('/data/ismanager.sqlite3') as db:
                                      (dc, smb_stem + ".Карта встречи.html", "Карта встречи")):
             html = docker("exec", service, "cat", path)
             assert html.lower().startswith("<!doctype html>") and title in html
+            assert MODEL_MARKER in html
         assert exists(worker, "/watch/incoming/Встреча.ogg")
         original = docker("exec", worker, "cat", local_result)
-        docker("exec", worker, "rm", "--", local_result)
-        eventually(lambda: exists(worker, local_result))
+        local_protocol = local_stem + ".Протокол.html"
+        protocol = docker("exec", worker, "cat", local_protocol)
+        docker("exec", worker, "rm", "--", local_result, local_protocol)
+        eventually(lambda: exists(worker, local_result) and exists(worker, local_protocol))
         assert docker("exec", worker, "cat", local_result) == original
-        print("TXT с тайм-кодами, HTML-протоколы и включаемая карта сохранены. Утерянный TXT восстановлен.")
+        assert docker("exec", worker, "cat", local_protocol) == protocol
+        print("Протокол повторно поставлен в очередь после настройки модели. TXT и HTML восстановлены после удаления.")
 
         rule = post("/admin/watches/new", kind="redaction", name="Заявки", input_resource=incoming,
                     input_folder="", output_resource=outgoing, output_folder="safe", enabled="on")

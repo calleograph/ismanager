@@ -366,6 +366,11 @@ class Directory:
     def list_media(self):
         return self.list_files(MEDIA_EXTENSIONS)
 
+    def html_names(self):
+        with self._io.scan() as listing:
+            return {entry.name.casefold() for entry in listing
+                    if entry.name.lower().endswith(".html") and entry.is_file(follow_symlinks=False)}
+
     def list_files(self, extensions):
         with self._io.scan() as listing:
             for entry in listing:
@@ -448,8 +453,8 @@ class Directory:
         """
         return self._publish(name, text, ".txt", previous_sha256, allow_identical, previous_document)
 
-    def publish_html(self, name, text):
-        self._publish(name, text, ".html")
+    def publish_html(self, name, text, *, previous_sha256=None, previous_document=None):
+        return self._publish(name, text, ".html", previous_sha256, previous_document=previous_document)
 
     def _publish(self, name, text, extension, previous_sha256=None, allow_identical=True, previous_document=None):
         _component(name)

@@ -14,22 +14,22 @@ from .llm_client import LlmError, complete
 from .meeting_protocol import TASK_NAMES, MeetingProtocolError, generate
 
 LOG = logging.getLogger(__name__)
+RETRYABLE_LLM_ERRORS = {"transport", "timeout", "rate_limited", "http_500", "http_502", "http_503", "http_504"}
 
 
 def meeting_documents(db, item, secret):
     config = llm_catalog.settings(db)
-    fallback = config["fallback"] == "local"
     include_map = bool(item["map_enabled"])
     profiles, warnings = {}, []
     for task in TASK_NAMES:
-        if task == "map" and not include_map:
+        if task == "map" and not include_map or task == "summary" and config["summary"] == "off":
             continue
         try:
             profile = llm_catalog.resolve(db, secret=secret, task=task)
         except (InvalidToken, ValueError):
-            if not fallback:
+            if task == "protocol":
                 raise MeetingProtocolError(f"Проверьте настройку модели для задачи «{TASK_NAMES[task]}».") from None
-            warnings.append(f"Модель для задачи «{TASK_NAMES[task]}» недоступна. Использована локальная обработка.")
+            warnings.append(f"Модель для задачи «{TASK_NAMES[task]}» недоступна. Использовано назначение протокола.")
             continue
         if profile is not None:
             profiles[task] = profile
@@ -42,14 +42,14 @@ def meeting_documents(db, item, secret):
         except LlmError as exc:
             llm_catalog.record_event(db, profile["id"], purpose, ok=False, error=exc.code,
                                      latency_ms=round((time.monotonic() - started) * 1000))
-            raise MeetingProtocolError(str(exc)) from None
+            raise
         llm_catalog.record_event(db, profile["id"], purpose, ok=True,
                                  latency_ms=response.elapsed_ms, input_tokens=response.input_tokens,
                                  output_tokens=response.output_tokens)
         return response.text
 
     return generate(item["source"], include_map, include_summary=config["summary"] != "off",
-                    profiles=profiles, request=request, fallback=fallback,
+                    profiles=profiles, request=request,
                     instruction=config["instruction"] if config["mode"] == "instruction" else "",
                     job_limit=config["job_limit_s"], warnings=warnings)
 
@@ -61,20 +61,27 @@ def work(db, secret, root=None):
         return False
     try:
         protocol, meeting_map = item["protocol_html"], item["map_html"]
-        if protocol is None:
+        if protocol is None or item["analysis_revision"] != meeting_store.ANALYSIS_REVISION:
             protocol, meeting_map = meeting_documents(db, item, secret)
-            if item["watch_id"] is not None and not meeting_store.complete(db, item, protocol_html=protocol, map_html=meeting_map):
+            if item["watch_id"] is not None and not meeting_store.complete(
+                    db, item, protocol_html=protocol, map_html=meeting_map,
+                    analysis_revision=meeting_store.ANALYSIS_REVISION):
                 return True
         if item["watch_id"] is not None:
             if not folder_watch.publish_meeting(db, item, protocol, meeting_map, secret, root):
                 meeting_store.complete(db, item, state="failed", source="", protocol_html=None, map_html=None,
                                        error="Запись или правило папки изменились. Новый документ будет создан после следующей обработки.")
                 return True
-        meeting_store.complete(db, item, state="done", source="", protocol_html=protocol, map_html=meeting_map)
+        meeting_store.complete(db, item, state="done", source="", protocol_html=protocol, map_html=meeting_map,
+                               analysis_revision=meeting_store.ANALYSIS_REVISION)
     except sqlite3.Error:
         raise
     except MeetingProtocolError as exc:
         meeting_store.complete(db, item, state="failed", error=str(exc))
+    except LlmError as exc:
+        retry = item["watch_id"] is not None and item["attempts"] < 3 and exc.code in RETRYABLE_LLM_ERRORS
+        meeting_store.complete(db, item, state="queued" if retry else "failed", due=int(time.time()) + 30,
+                               error=str(exc))
     except FileExistsError:
         meeting_store.complete(db, item, state="failed",
                                error="Имя HTML уже занято. Освободите имя выходного файла или измените папку результата.")

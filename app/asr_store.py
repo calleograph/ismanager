@@ -104,6 +104,7 @@ def init_db(db):
     """)
     migrate_rules(db)
     db.executescript(meeting_store.SCHEMA)
+    meeting_store.migrate(db)
 
 
 def source_path(data_dir, job_id):

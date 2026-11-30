@@ -112,7 +112,7 @@ def meeting_report(job_id):
     if item is None:
         return None
     return dict(state=item["state"], stage=MEETING_STATUS[item["state"]], error=item["error"],
-                has_map=bool(item["has_map"]))
+                has_map=bool(item["has_map"]), legacy=bool(item["legacy"]))
 
 
 def render_detail(job, **context):
@@ -158,7 +158,7 @@ def request_meeting(job_id):
         abort(409, "Дождитесь готовности стенограммы.")
     db = get_db()
     with db:
-        meeting_store.request(db, job_id)
+        meeting_store.request(db, job_id, regenerate=request.form.get("regenerate") == "1")
     return redirect(url_for(".detail", job_id=job_id, _anchor="asr-meeting"))
 
 

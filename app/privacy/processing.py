@@ -5,7 +5,7 @@ import time
 
 from .engine import Anonymizer, Policy, PrivacyError, Result, Term
 from .files import MAX_TEXT
-from .verify import OMITTED, OMISSION_WARNING, independent_findings
+from .verify import OMITTED, OMISSION_WARNING, _mask_lines, independent_findings
 from .guard import MASK
 from .known_values import mask_known_values
 from .secrets import mask_explicit_fields
@@ -144,7 +144,7 @@ def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *,
             raise PrivacyError("verification_timeout", "Обработка заняла слишком много времени. Разделите документ на части.")
 
     check_deadline()
-    text, keys = _PRIVATE_KEY.subn(MASK, text)
+    text, keys = _PRIVATE_KEY.subn(lambda hit: _mask_lines(hit[0], MASK), text)
     text, fields = mask_explicit_fields(text)
     counts = Counter()
     if keys or fields or table_secrets:

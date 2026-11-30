@@ -6,10 +6,21 @@ from unittest.mock import patch
 
 from app import create_app, llm_catalog, meeting_store, meeting_worker, worker
 from app.db import get_db
+from app.llm_client import Completion
 from test_platform import first_login, token
 
 
 TRANSCRIPT = "Обсудили резервное копирование базы. Договорились проверить восстановление. Подготовим учебную копию. Когда назначить проверку?"
+
+
+RECORD = {
+    "title": "Восстановление базы из резервной копии",
+    "summary": "Согласована проверка восстановления, срок пока открыт.",
+    "topics": [{"id": "backup", "title": "Резервное копирование", "summary": "Проверят восстановление базы.",
+                "phase": "", "parent": "", "related": [], "sources": [1, 2]}],
+    "items": [{"kind": "decision", "topic": "backup", "text": "Провести проверку восстановления.",
+               "due": "", "assignee": "", "sources": [2]}],
+}
 
 
 def app_at(path):
@@ -31,9 +42,26 @@ def test_uploaded_recording_enqueues_and_generates_both_html_files(tmp_path):
 
         with patch.object(worker, "transcribe", recognized):
             assert worker.work(db, tmp_path, None)
-        assert dict(meeting_store.find(db, "record")) == {"state": "queued", "error": "", "has_map": 0}
+        assert meeting_store.find(db, "record")["state"] == "queued"
         assert db.execute("SELECT body FROM transcripts").fetchone()[0] == TRANSCRIPT
         assert meeting_worker.work(db, app.secret_key)
+        failed = meeting_store.find(db, "record")
+        assert failed["state"] == "failed" and "назначьте модель" in failed["error"]
+        assert meeting_store.download(db, "record", "protocol") is None
+        endpoint = "http://127.0.0.1:8888/v1"
+        profile = llm_catalog.save_profile(db, app.secret_key, {
+            "name": "protocol", "model": "protocol", "base_url": endpoint, "allow_http": True,
+        })
+        llm_catalog.save_settings(db, {"protocol": profile})
+        with db:
+            meeting_store.request(db, "record")
+
+        def respond(_profile, _system, prompt, **_options):
+            result = {"issues": []} if "record" in json.loads(prompt) else RECORD
+            return Completion(json.dumps(result), 10, 20, 33, "stop", 6000)
+
+        with patch.object(meeting_worker, "complete", respond):
+            assert meeting_worker.work(db, app.secret_key)
         assert not meeting_worker.work(db, app.secret_key)
         assert meeting_store.find(db, "record")["state"] == "done"
         protocol = meeting_store.download(db, "record", "protocol")
@@ -64,11 +92,13 @@ def test_worker_uses_three_assignments_and_records_only_request_metadata(tmp_pat
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             purpose = body["model"]
             received.append((purpose, body, self.headers.get("Authorization"), self.headers.get("X-Tenant")))
-            value = {
-                "protocol": {"topics": [{"title": "Резервное копирование", "quote": "Обсудили резервное копирование базы"}], "facts": []},
-                "summary": {"quotes": ["Договорились проверить восстановление"]},
-                "map": {"topics": [{"title": "Копирование базы", "quote": "Обсудили резервное копирование базы"}], "facts": []},
-            }[purpose]
+            prompt = json.loads(body["messages"][-1]["content"])
+            if "record" in prompt:
+                value = {"issues": []}
+            elif purpose == "summary":
+                value = {"summary": "Согласовано испытание восстановления базы."}
+            else:
+                value = RECORD
             response = {"choices": [{"message": {"content": json.dumps(value)}}],
                         "usage": {"prompt_tokens": 15, "completion_tokens": 11}}
             self.send_response(200)
@@ -104,15 +134,17 @@ def test_worker_uses_three_assignments_and_records_only_request_metadata(tmp_pat
             assert record["state"] == "done" and record["has_map"]
             protocol, meeting_map = [meeting_store.download(db, "api-record", kind) for kind in ("protocol", "map")]
             assert "Резервное копирование" in protocol and "Главное за встречу" in protocol
-            assert "Копирование базы" in meeting_map
-            assert [item[0] for item in received] == ["protocol", "summary", "map"]
-            assert all(secret not in json.dumps(received) for secret in ("fixture@example.org", "otter-example-997"))
+            assert "Резервное копирование" in meeting_map
+            assert "Согласовано испытание восстановления базы." in protocol and "Согласовано испытание восстановления базы." in meeting_map
+            purposes = ["protocol", "map", "summary", "protocol"]
+            assert [item[0] for item in received] == purposes
+            assert all(value not in json.dumps(received) for value in ("fixture@example.org", "otter-example-997"))
             assert [(auth, header) for _, _, auth, header in received] == [
-                ("Bearer test-key-" + task, "test-tenant") for task in llm_catalog.TASKS
+                ("Bearer test-key-" + purpose, "test-tenant") for purpose in purposes
             ]
-            assert [body["max_tokens"] for _, body, _, _ in received] == [800, 700, 600]
+            assert [body["max_tokens"] for _, body, _, _ in received] == [800, 500, 600, 500]
             events = db.execute("SELECT task,ok,input_tokens,output_tokens,error FROM llm_events ORDER BY id").fetchall()
-            assert [tuple(event) for event in events] == [(task, 1, 15, 11, "") for task in llm_catalog.TASKS]
+            assert [tuple(event) for event in events] == [(purpose, 1, 15, 11, "") for purpose in purposes]
         finally:
             gateway.shutdown()
             thread.join()

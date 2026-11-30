@@ -63,6 +63,7 @@ _LEGAL = re.compile(r"(?i)\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|НКО|ФГ
 
 
 _LAW_CODE = re.compile(r"^(?:ГК|ГПК|УК|УПК|НК|ТК|КоАП|АПК|ЖК|СК|БК|ЗК|КАС)(?:\s+РФ)?$")
+_TECHNICAL_ACRONYMS = {"ВКС", "ГИС", "ИСПДн", "КИИ", "СЗИ", "СКЗИ"}
 
 
 _PTOK = re.compile(r"[А-ЯЁ]\.|[А-ЯЁA-Zа-яёa-z]+(?:-[А-ЯЁA-Zа-яёa-z]+)*")
@@ -135,6 +136,8 @@ def _ner_plausible(text: str, s: int, e: int, cat: str) -> bool:
     if re.fullmatch(r"[А-ЯЁA-Z][а-яёa-z]+(?:[А-ЯЁA-Z][а-яёa-z0-9]*)+", span):
         return False                                    # ПолныеПрава, ТекущийПользователь — идентификатор из кода, а не имя
     if cat == "organization" and (re.search(r"[\d_]", span) and not re.search(r"[а-яё]", span) or re.fullmatch(r"[A-Z][A-Z ]+", span) and " " in span or _LAW_CODE.match(span)):
+        return False
+    if cat == "organization" and span in _TECHNICAL_ACRONYMS:
         return False
     if cat == "location" and re.fullmatch(r"РФ|Росси[яиюей]|Российск\w+\s+Федераци\w+", span):
         return False                                    # страна — общеизвестное место, а не сведения о человеке

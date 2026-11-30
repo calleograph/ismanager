@@ -3,7 +3,7 @@ import sqlite3
 
 from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
 
-from . import watch_storage
+from . import meeting_store, watch_storage
 from .auth import protected
 from .db import audit, get_db
 from .folder_watch import output_location, storage_location
@@ -281,6 +281,11 @@ def rule_edit(rule_id=None):
                     ).rowcount:
                         raise ValueError("В этом правиле нет такой записи для повтора.")
                     message = "Запись возвращена в очередь."
+                elif action == "retry_protocol" and row:
+                    file_id = request.form.get("file_id", type=int)
+                    if not file_id or not 0 < file_id < 2**63 or not meeting_store.request_watch(db, rule_id, file_id):
+                        raise ValueError("Протокол можно пересоздать для сохранённой стенограммы в действующем правиле.")
+                    message = "Протокол поставлен в очередь по сохранённой стенограмме."
                 else:
                     abort(400)
                 audit("watch." + action, g.user["id"])
@@ -289,7 +294,7 @@ def rule_edit(rule_id=None):
                 return redirect(url_for("admin.watches", **list_position(), kind=request.args.get("kind") or None))
             return redirect(url_for("admin.watch_edit", rule_id=rule_id, **list_position(), kind=request.args.get("kind") or None, file_q=file_query or None,
                                     file_state=file_state or None, file_page=file_page if file_page>1 else None,
-                                    _anchor="files" if action in ("scan", "retry") else None))
+                                    _anchor="files" if action in ("scan", "retry", "retry_protocol") else None))
         except ValueError as exc:
             error = str(exc)
         except sqlite3.IntegrityError:
@@ -298,12 +303,15 @@ def rule_edit(rule_id=None):
     if row:
         files = db.execute("""SELECT f.id,f.name,f.output_name,f.state,f.error,f.processing_note,
                               datetime(f.updated,'unixepoch') AS changed, m.state AS meeting_state,
-                              m.error AS meeting_error
+                              m.error AS meeting_error, m.state='done' AND m.analysis_revision<? AS meeting_legacy,
+                              f.state='done' AND f.stamp=f.result_stamp AND f.published_sha!='' AND f.timed_text!='' AS meeting_ready,
+                              CASE WHEN m.state='done' THEN m.protocol_file END AS protocol_file,
+                              CASE WHEN m.state='done' AND m.map_html IS NOT NULL THEN m.map_file END AS map_file
                               FROM watch_files f LEFT JOIN meeting_outputs m ON m.watch_id=f.id AND m.stamp=f.stamp
                               WHERE f.rule_id=? AND (?='' OR f.state=?)
                               AND instr(casefold(f.name || ' ' || f.output_name),?)>0
                               ORDER BY f.updated DESC,f.id DESC LIMIT 51 OFFSET ?""",
-                           (rule_id,file_state,file_state,file_query.casefold(),(file_page-1)*50)).fetchall()
+                           (meeting_store.ANALYSIS_REVISION,rule_id,file_state,file_state,file_query.casefold(),(file_page-1)*50)).fetchall()
     choice_query = request.args.get("resource_q", "").strip()[:256]
     rows = resource_rows(choice_query)
     choices = list(rows[:50])
