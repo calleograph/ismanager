@@ -288,7 +288,8 @@ def scratch_path(data_dir, kind):
     if kind != "redaction":
         raise ValueError("Неизвестное назначение правила.")
     # Raw documents stay outside /data and its backups. Restrict access before opening a source.
-    private = Path("/tmp") / f"ismanager-redaction-{os.geteuid()}-{digest(str(Path(data_dir).resolve()))[:16]}"
+    root = Path(os.getenv("REDACTION_TMP_DIR") or "/dev/shm")
+    private = root / f"ismanager-watch-{os.geteuid()}-{digest(str(Path(data_dir).resolve()))[:16]}"
     private.mkdir(mode=0o700, exist_ok=True)
     info = private.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -325,7 +326,7 @@ def process_source(scratch, ext, kind, data_dir, engine):
         from .privacy.files import FileError
         from .privacy.processing import redact_file
         try:
-            result, _, notes = redact_file(scratch, ext.removeprefix("."))
+            result, _, notes = redact_file(scratch, ext.removeprefix("."), scratch_dir=scratch.parent)
         except FileError:
             raise ProcessingError("Не удалось извлечь текст. Проверьте формат, объём и защиту документа.") from None
         except Exception:
@@ -387,28 +388,39 @@ def stage(db, item, rule, data_dir, engine, secret, root, now):
             sha = source.copy_source(snap, scratch, max_bytes=limit)
         # Only consult the cache after this resource's account has read and verified the entire file.
         ext = Path(item["name"]).suffix.lower()
-        cached = db.execute("""SELECT f.timed_text,f.processing_note FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
-                               WHERE r.kind=? AND f.source_sha=? AND f.source_sha!=''
-                               AND (?='transcription' OR (f.redaction_revision=? AND lower(substr(f.name,-length(?)))=?))
-                               LIMIT 1""", (kind, sha, kind, REDACTION_REVISION, ext, ext)).fetchone()
+        cached = None
+        if kind == "transcription":
+            cached = db.execute("""SELECT f.timed_text,f.processing_note FROM watch_files f
+                                   JOIN watch_rules r ON r.id=f.rule_id
+                                   WHERE r.kind='transcription' AND f.source_sha=? AND f.source_sha!='' LIMIT 1""",
+                                (sha,)).fetchone()
         if cached:
             timed, note = cached
         else:
             timed, note = process_source(scratch, ext, kind, data_dir, engine)
-        result = dict(state="publishing", result_stamp=item["stamp"], source_sha=sha, timed_text=timed,
+        result = dict(state="publishing", result_stamp=item["stamp"], source_sha=sha,
+                      timed_text=timed if kind == "transcription" else "",
                       processing_note=note, retry_at=0, error="")
         if kind == "redaction":
             result["redaction_revision"] = REDACTION_REVISION
-        foreign = existing and not item["published_sha"] and (kind == "redaction" or (existing.size and item["replaced"]))
+        foreign = existing and not item["published_sha"] and (
+            not item["publish_intent"] if kind == "redaction" else existing.size and item["replaced"]
+        )
         if blocked or foreign:
-            reserve_alternate(db, item, rule, now, sha, **result)
+            changed = reserve_alternate(db, item, rule, now, sha, **result)
         else:
-            change(db, item, now, **result)
+            changed = change(db, item, now, **result)
     finally:
         scratch.unlink(missing_ok=True)
+    if kind == "redaction" and changed:
+        ready = db.execute("SELECT * FROM watch_files WHERE id=? AND stamp=? AND state='publishing'",
+                           (item["id"], item["stamp"])).fetchone()
+        if ready:
+            item.update(ready)
+            publish(db, item, rule, secret, root, now, redacted_text=timed)
 
 
-def publish(db, item, rule, secret, root, now):
+def publish(db, item, rule, secret, root, now, *, redacted_text=None):
     redact = rule["kind"] == "redaction"
     with storage(db, rule, secret, root) as source:
         snap = stat_or_none(source, item["name"])
@@ -440,7 +452,7 @@ def publish(db, item, rule, secret, root, now):
                         if not item["output_stamp"]:
                             raise FileExistsError(BLOCKED_OUTPUT)
                         expected_document = watch_storage.Snapshot(name, *json.loads(item["output_stamp"]))
-                    expected = destination.publish_text(name, item["timed_text"], previous_sha256=previous,
+                    expected = destination.publish_text(name, redacted_text, previous_sha256=previous,
                                                         allow_identical=replay, previous_document=expected_document)
                 else:
                     if before is not None and before.size == 0:
@@ -532,9 +544,10 @@ def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcripti
         item = db.execute("SELECT f.* " + available + " ORDER BY f.updated,f.id LIMIT 1", (kind, now)).fetchone()
         if item is None:
             return False
-        if item["state"] == "queued":
+        if item["state"] == "queued" or kind == "redaction":
             db.execute("UPDATE watch_files SET state='running',updated=? WHERE id=?", (now, item["id"]))
             item = db.execute("SELECT * FROM watch_files WHERE id=?", (item["id"],)).fetchone()
+        item = dict(item)
         rule = current_rule(db, item["rule_id"])
     try:
         if item["state"] == "running":

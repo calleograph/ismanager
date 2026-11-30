@@ -1,13 +1,11 @@
-from unittest.mock import patch
-
 import pytest
 
 from app.privacy import names, processing
 from app.privacy.engine import Result
-from app.privacy.secrets import credential_cells, mask_explicit_fields, shadow
+from app.privacy.secrets import Found, credential_cells, mask_explicit_fields, shadow
 from app.privacy.known_values import MASK, mask_known_values
 from app.privacy.patterns import find_structured
-from app.privacy.verify import independent_check
+from app.privacy.verify import OMITTED, clean_residuals, independent_check
 
 
 def test_ticket_fields_repeats_and_structured_values():
@@ -56,7 +54,7 @@ def test_document_progress_reports_verified_parts_in_order(monkeypatch):
         return Result(part, [])
 
     monkeypatch.setattr(processing, "verified", verify)
-    monkeypatch.setattr(processing, "independent_check", lambda *args: [])
+    monkeypatch.setattr(processing, "independent_findings", lambda *args: [])
 
     def advanced(percent):
         assert percent <= 95 * sum(map(len, verified)) // len(text)
@@ -132,8 +130,59 @@ def test_large_document_credentials_across_boundaries(tmp_path):
     assert result.endswith('Завершено.')
     assert stats['secret'] >= 3 and 'example@' not in result and 'Петров' not in result
     assert not any(x in result for x in ('blue otter', 'UNPUBLISHED', 'PRIVATE KEY'))
-    with patch.object(processing, 'independent_check', return_value=['secret']), pytest.raises(processing.PrivacyError):
-        processing.redact_file(file, 'txt')
+
+
+def test_persistent_detection_omits_the_suspect_line_and_keeps_other_lines():
+    source = "Оставить начало.\r\nПоле: fixture-value\r\nОставить окончание."
+
+    def detect(text):
+        if (start := text.find("Поле: ")) == -1:
+            return []
+        return [Found(start + len("Поле: "), text.index("\r\n", start), "secret", "fixture")]
+
+    result, changes, omitted = clean_residuals(source, detect)
+    assert result == f"Оставить начало.\r\n{OMITTED}\r\nОставить окончание."
+    assert omitted and changes and not detect(result)
+
+
+def test_document_repairs_sensitive_span_across_verified_fragments(monkeypatch):
+    source = "Этап завершён.\nКонтакт alice@fixture.invalid.\nОтчёт проверен."
+    midpoint = source.index(".invalid")
+    original_sections = processing.sections
+
+    def split(text, engine=None):
+        return iter((source[:midpoint], source[midpoint:])) if text == source else original_sections(text, engine)
+
+    monkeypatch.setattr(processing, "sections", split)
+    monkeypatch.setattr(processing, "verified", lambda engine, text: Result(text, []))
+    policy = processing.policy_for("faceless")
+    policy.use_ner = False
+    assert not independent_check(source[:midpoint], policy)
+    assert not independent_check(source[midpoint:], policy)
+    result, counts, notes = processing.analyze_document(source, policy)
+    assert "alice@fixture.invalid" not in result
+    assert result.startswith("Этап завершён.") and result.endswith("Отчёт проверен.")
+    assert counts["email"] == 1 and notes and not independent_check(result, policy)
+
+
+def test_independent_review_finishes_an_xls_with_residual_contact(tmp_path, monkeypatch):
+    workbook = tmp_path / "fixture.xls"
+    workbook.write_text(
+        '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+        'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Учебный">'
+        '<Table><Row><Cell><Data ss:Type="String">Начало проверки.</Data></Cell></Row>'
+        '<Row><Cell><Data ss:Type="String">Контакт alice@fixture.invalid.</Data></Cell></Row>'
+        '<Row><Cell><Data ss:Type="String">Отчёт проверен.</Data></Cell></Row>'
+        '</Table></Worksheet></Workbook>',
+        encoding="utf-8",
+    )
+    # Simulate a value that survived the first pass, then run the real independent detector.
+    monkeypatch.setattr(processing.Anonymizer, "process", lambda self, text: Result(text, []))
+    result, counts, notes = processing.redact_file(workbook, 'xls')
+    assert "alice@fixture.invalid" not in result and counts["email"] == 1
+    assert "Начало проверки." in result and result.endswith("Отчёт проверен.")
+    assert any("дополнительной проверке" in note for note in notes)
+    assert not independent_check(result, processing.policy_for("faceless"))
 
 
 @pytest.mark.skipif(not (names.NLP_DIR / names.NER_FILE).is_file(), reason="requires local NLP models")

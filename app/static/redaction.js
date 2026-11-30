@@ -22,42 +22,34 @@ redactionForm.addEventListener('submit', async event => {
   const count = fileField.files.length;
   const file = fileField.files[0];
   const ext = file?.name.toLowerCase().match(/\.([^.]+)$/)?.[1];
-  const preview = event.submitter?.name === 'preview';
   const hasText = Boolean(sourceField.value.trim());
   let field = sourceField;
   let message;
   if (!hasText && !file) message = hints.empty;
   else if (hasText && file) message = hints.conflict;
-  else if (count > 1 && preview) {
-    field = fileField;
-    message = hints.multiple_preview;
-  } else if (count > 1) return;
+  else if (count > 1) return;
   else if (file) {
     field = fileField;
     if (!fileField.accept.split(',').includes('.' + ext)) message = hints.format;
     else if (!file.size) message = hints.empty_file;
     else if (file.size > Number(redactionForm.dataset.limit)) message = hints.large_file;
-    else if (preview && file.size > inlineLimit) message = hints.large_preview;
   } else {
     const limit = Number(redactionForm.dataset.textLimit);
     if (sourceField.value.length > limit && Array.from(sourceField.value).length > limit) message = hints.long;
   }
+  event.preventDefault();
   if (message) {
-    event.preventDefault();
     redactionError.textContent = message;
     field.setAttribute('aria-invalid', 'true');
     field.focus();
     return;
   }
-  redactionForm.setAttribute('aria-busy', 'true');
-  redactionStatus.textContent = file && !preview && (file.size > inlineLimit || tableFormats.has(ext))
-    ? 'Передача файла для фоновой обработки…'
-    : 'Обработка материала и проверка результата…';
-  if (!file) return;
 
-  event.preventDefault();
   const body = new FormData(redactionForm);
-  if (preview) body.set('preview', event.submitter.value);
+  redactionForm.setAttribute('aria-busy', 'true');
+  redactionStatus.textContent = file && (file.size > inlineLimit || tableFormats.has(ext))
+    ? 'Передача файла…'
+    : 'Обработка материала и проверка результата…';
   fileField.disabled = true;
   sourceField.readOnly = true;
   try {
@@ -71,7 +63,6 @@ redactionForm.addEventListener('submit', async event => {
       const queued = await response.json();
       const target = new URL(queued.url, location.origin);
       if (target.origin !== location.origin) throw new Error();
-      window.batchFileLabels?.remember(queued.id, 1, file.name);
       redactionForm.dispatchEvent(new Event('is-manager:saved', {bubbles: true}));
       location.assign(target.href);
       return;
@@ -82,18 +73,12 @@ redactionForm.addEventListener('submit', async event => {
         const result = html.querySelector('#main > .redact-result');
         if (result) {
           document.querySelector('#main > .redact-result')?.remove();
-          document.querySelector('#main > .redact-heading').replaceWith(html.querySelector('#main > .redact-heading'));
           redactionForm.before(result);
-          const history = html.getElementById('history');
-          if (history) {
-            document.getElementById('history')?.remove();
-            redactionForm.after(history);
-          }
+          redactionForm.reset();
           redactionForm.elements.nonce.value = html.querySelector('#redaction-form [name="nonce"]').value;
           const title = result.querySelector('h2');
           title.tabIndex = -1;
           title.focus();
-          fileField.value = '';
           redactionForm.dispatchEvent(new Event('is-manager:saved', {bubbles: true}));
           return;
         }
@@ -102,16 +87,17 @@ redactionForm.addEventListener('submit', async event => {
       if (error) {
         redactionError.textContent = error;
         const invalid = html.querySelector('#redaction-form [aria-invalid="true"]');
-        if (invalid) {
-          const target = redactionForm.querySelector(`[name="${CSS.escape(invalid.name)}"]`);
+        const target = invalid && redactionForm.querySelector(`[name="${CSS.escape(invalid.name)}"]`);
+        if (target) {
           target.setAttribute('aria-invalid', 'true');
-          if (target.closest('details')) target.closest('details').open = true;
+          const details = target.closest('details');
+          if (details) details.open = true;
           target.focus();
         }
         return;
       }
     } else if (response.headers.get('X-IS-Error') === 'request') {
-      const error = (await response.json()).error;
+      const {error} = await response.json();
       if (error) {
         redactionError.textContent = error;
         return;
@@ -119,9 +105,9 @@ redactionForm.addEventListener('submit', async event => {
     }
     redactionError.textContent = response.status === 413
       ? 'Прокси не принял файл такого размера. Выберите файл меньшего размера или попросите администратора проверить ограничение загрузки.'
-      : 'Сервер не подтвердил загрузку. Проверьте историю, затем откройте форму заново. Если ошибка повторится, сообщите администратору время попытки.';
+      : 'Сервер не подтвердил обработку. Проверьте соединение и повторите действие.';
   } catch {
-    redactionError.textContent = 'Ответ сервера не получен. Проверьте соединение и историю обработки перед повторной отправкой.';
+    redactionError.textContent = 'Ответ сервера не получен. Проверьте соединение и повторите отправку.';
   } finally {
     redactionForm.removeAttribute('aria-busy');
     redactionStatus.textContent = '';
@@ -132,15 +118,24 @@ redactionForm.addEventListener('submit', async event => {
   }
 });
 redactionForm.addEventListener('input', clearError);
+
 function showFileActions() {
-  const batch = fileField.files.length > 1;
-  redactionForm.elements.preview.hidden = batch || fileField.files[0]?.size > inlineLimit;
-  redactionForm.querySelector('.redact-settings').hidden = batch;
+  redactionForm.querySelector('.redact-settings').hidden = fileField.files.length > 1;
 }
+
 fileField.addEventListener('change', showFileActions);
-window.addEventListener('pageshow', () => {
-  redactionForm.removeAttribute('aria-busy');
-  redactionStatus.textContent = '';
-  showFileActions();
-});
 showFileActions();
+
+document.addEventListener('submit', event => {
+  const form = event.target.closest('[data-redaction-export]');
+  if (!form || form.elements.format.value !== 'txt') return;
+  event.preventDefault();
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([form.elements.result.value], {type:'text/plain;charset=utf-8'}));
+  link.href = url;
+  link.download = 'redacted.txt';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});

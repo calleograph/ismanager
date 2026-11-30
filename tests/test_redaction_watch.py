@@ -67,6 +67,7 @@ def test_redaction_validates_foreign_txt_and_finds_opaque_name(queue):
         assert watch.REDACTED_OUTPUT.fullmatch(saved.name)
         assert planned.read_text() == "чужой черновик" and saved.read_text() == "проверено"
         assert (source / name).read_text() == "исходный секрет"
+        assert row["timed_text"] == ""
         assert redact.call_count == 1
         scratch, ext = redact.call_args.args
         assert ext == "txt" and not scratch.is_relative_to(source.parent) and not scratch.exists()
@@ -75,11 +76,11 @@ def test_redaction_validates_foreign_txt_and_finds_opaque_name(queue):
         drain(db, source, now=166)
         restored = output / item(db, name)["output_name"]
         assert restored != saved and restored.read_text() == "проверено"
-        assert saved.read_text() == "правка другого пользователя" and redact.call_count == 1
+        assert saved.read_text() == "правка другого пользователя" and redact.call_count == 2
         restored.unlink()
         discover(db, source, now=200)
         drain(db, source, now=216)
-        assert restored.read_text() == "проверено" and redact.call_count == 1
+        assert restored.read_text() == "проверено" and redact.call_count == 3
 
 
 def test_upgrade_rechecks_existing_folders_without_reusing_legacy_text(queue):
@@ -112,11 +113,18 @@ def test_redaction_never_adopts_existing_txt_on_first_attempt(queue, foreign):
     db, source = queue
     (source / "данные.md").write_text("вход")
     discover(db, source)
-    with patch.object(processing, "redact_file", return_value=("совпадение", {}, [])):
-        assert step(db, source)
     before = source / watch.REDACTION_FOLDER / item(db, "данные.md")["output_name"]
-    before.write_text(foreign)
-    drain(db, source)
+    publish = watch_storage.Directory.publish_text
+
+    def collision(store, name, text, **options):
+        if name == before.name:
+            before.write_text(foreign)
+        return publish(store, name, text, **options)
+
+    with patch.object(processing, "redact_file", return_value=("совпадение", {}, [])), patch.object(
+        watch_storage.Directory, "publish_text", collision
+    ):
+        drain(db, source)
     after = source / watch.REDACTION_FOLDER / item(db, "данные.md")["output_name"]
     assert after != before and before.read_text() == foreign and after.read_text() == "совпадение"
 
@@ -126,7 +134,6 @@ def test_lost_publication_ack_restores_exact_verified_result(queue):
     (source / "данные.md").write_text("вход")
     discover(db, source)
     with patch.object(processing, "redact_file", return_value=("проверено", {}, [])) as redact:
-        assert step(db, source)
         publish = watch_storage.Directory.publish_text
 
         def lost(store, *args, **kwargs):
@@ -137,7 +144,7 @@ def test_lost_publication_ack_restores_exact_verified_result(queue):
             assert step(db, source)
         watch.recover(db, source.parent, kind="redaction")
         drain(db, source, now=166)
-        assert redact.call_count == 1
+        assert redact.call_count == 2
     assert item(db, "данные.md")["state"] == "done"
     assert len(list((source / watch.REDACTION_FOLDER).glob("*.txt"))) == 1
 
@@ -203,17 +210,19 @@ def test_kind_scopes_queue_recovery_cache_and_format(queue):
     watch.recover(db, source.parent, kind="redaction")
     assert not doc_scratch.exists()
 
-    def redact(path, ext):
+    def redact(path, ext, *, scratch_dir):
+        assert scratch_dir == path.parent
         if ext == "pdf":
             raise ValueError("секретное значение из исключения")
         return "проверенный результат", {}, []
 
     with patch.object(processing, "redact_file", side_effect=redact) as process:
         drain(db, source)
-        assert sorted(call.args[1] for call in process.call_args_list) == ["pdf", "txt"]
+        assert sorted(call.args[1] for call in process.call_args_list) == ["pdf", "txt", "txt"]
     error = item(db, "ошибка.pdf")
     assert error["state"] == "failed" and "секретное значение" not in error["error"]
     good = item(db, "тема.txt")
+    assert good["timed_text"] == "" and item(db, "копия.txt")["timed_text"] == ""
     output = source / watch.REDACTION_FOLDER
     assert (output / good["output_name"]).read_text() == "проверенный результат"
     assert not (output / error["output_name"]).exists()

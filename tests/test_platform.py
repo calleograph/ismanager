@@ -148,10 +148,11 @@ def test_configurable_access_policy(app):
 
 def test_concurrent_boot_initializes_all_modules(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
+    from app.redaction_batch import get_temp_db
 
     config = dict(TESTING=True, DATA_DIR=str(tmp_path), SECRET_KEY=secrets.token_hex(32))
     def boot(_):
         with create_app(config).app_context():
-            return get_db().execute("SELECT COUNT(*) FROM redaction_batch_files").fetchone()[0]
+            return get_temp_db().execute("SELECT COUNT(*) FROM redaction_batch_files").fetchone()[0]
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert list(pool.map(boot, range(6))) == [0] * 6

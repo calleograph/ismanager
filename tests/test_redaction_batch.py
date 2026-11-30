@@ -1,42 +1,38 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import io
+from pathlib import Path
 import re
 import secrets
-import time
 from threading import Barrier, Event
 import zipfile
 
 import pytest
 
 from app import create_app, redaction, redaction_batch as jobs
-from app.auth import digest
-from app.db import get_db
 from test_platform import first_login, token
 
 
 @pytest.fixture
 def setup(tmp_path):
-    app = create_app(dict(TESTING=True, SECRET_KEY=secrets.token_hex(32), DATA_DIR=str(tmp_path)))
-    alice, _ = first_login(app)
-    bob = app.test_client()
-    sid = secrets.token_hex(24)
-    with app.app_context(), get_db() as db:
-        owner = db.execute("INSERT INTO users(identity,username,display_name,admin) VALUES('other','reader','Читатель',0)").lastrowid
-        db.execute("INSERT INTO sessions VALUES(?,?,?)",(digest(sid),owner,int(time.time())+300))
-    with bob.session_transaction() as session:
-        session["sid"] = sid
-    return app,alice,bob,tmp_path
+    persistent, temporary = tmp_path / "data", tmp_path / "ram"
+    app = create_app(dict(TESTING=True, SECRET_KEY=secrets.token_hex(32), DATA_DIR=str(persistent),
+                          REDACTION_TMP_DIR=str(temporary)))
+    owner, _ = first_login(app)
+    return app,owner,app.test_client(),temporary
 
 
 def create(client):
-    page = client.get("/redaction/")
-    csrf = token(page)
-    nonce = re.search(rb'id="redaction-form".*?name="nonce" value="([a-f0-9]+)"',page.data,re.S)[1].decode()
-    data = dict(csrf_token=csrf,nonce=nonce)
+    form = client.get("/redaction/")
+    csrf = token(form)
+    nonce = re.search(rb'id="redaction-form".*?name="nonce" value="([a-f0-9]+)"',form.data,re.S)[1].decode()
+    fields = dict(csrf_token=csrf,nonce=nonce)
     headers = {"Accept": "application/json"}
-    where = client.post("/redaction/batches",data=data,headers=headers).json["url"]
-    assert client.post("/redaction/batches",data=data,headers=headers).json["url"] == where
-    return where,csrf
+    ticket = client.post("/redaction/batches",data=fields,headers=headers).json
+    assert client.post("/redaction/batches",data=fields,headers=headers).json == ticket
+    assert ticket["keepalive"] == ticket["url"] + "/keepalive"
+    assert ticket["cancel"] == ticket["url"] + "/delete"
+    return ticket["url"],csrf
 
 
 def upload(client, where, csrf, content, *, key=None, ext="txt"):
@@ -44,53 +40,44 @@ def upload(client, where, csrf, content, *, key=None, ext="txt"):
                        headers={"X-CSRF-Token":csrf,"X-Upload-Key":key or secrets.token_hex(16)})
 
 
-def test_idle_batch_poll_uses_only_reads(setup):
-    app, _, _, root = setup
-    with app.app_context():
-        db = get_db()
+def test_idle_worker_uses_only_reads(setup):
+    _, _, _, directory = setup
+    with closing(jobs.connect_temp(directory)) as db:
         statements = []
         db.set_trace_callback(statements.append)
-        try:
-            assert not jobs.work(db, root)
-        finally:
-            db.set_trace_callback(None)
-        assert statements and all(query.startswith("SELECT") for query in statements)
-        assert not (root / "redaction-batch" / ".lock").exists()
+        assert not jobs.work(db,directory)
+        assert statements and all(statement.startswith("SELECT") for statement in statements)
 
 
 def test_native_batch_form_needs_a_file_and_accepts_the_first_document(setup):
-    app, client, _, _ = setup
+    _, client, _, directory = setup
     csrf = token(client.get("/redaction/"))
     fields = dict(nonce=secrets.token_hex(16), csrf_token=csrf)
     missing = client.post("/redaction/batches", data={**fields, "file": (io.BytesIO(), "")})
     assert missing.status_code == 422
     body = missing.get_data(as_text=True)
     assert redaction.INPUT_HINTS["empty"] in body and 'aria-invalid="true" autofocus' in body
-    assert "от 1 до 60 000" not in body
-    with app.app_context():
-        assert get_db().execute("SELECT count(*) FROM redaction_batches").fetchone()[0] == 0
-    for _ in range(2):
-        response = client.post("/redaction/batches", data={**fields, "file": (io.BytesIO(b"sample"), "sample.txt")})
-        assert response.status_code == 303
+    with closing(jobs.connect_temp(directory)) as db:
+        assert db.execute("SELECT count(*) FROM redaction_batches").fetchone()[0] == 0
+    response = client.post("/redaction/batches", data={**fields, "file": (io.BytesIO(b"sample"), "sample.txt")})
+    assert response.status_code == 303
     batch = response.location
     missing = client.post(batch + "/files", data=fields, content_type="multipart/form-data")
     assert missing.status_code == 422 and jobs.ADD_EMPTY in missing.get_data(as_text=True)
-    assert 'class="panel batch-add" open' in missing.get_data(as_text=True)
     assert "Всего 1" in client.get(batch).get_data(as_text=True)
 
 
 @pytest.mark.parametrize(("code", "expected"), [("verification_timeout", "timeout"),
                                                  ("record_size", "large_text"),
                                                  ("verification_failed", "verification")])
-def test_batch_explains_the_processing_failure_without_disclosing_input(code, expected):
+def test_batch_explains_failure_without_disclosing_input(code, expected):
     assert jobs.failure(jobs.PrivacyError(code, "sensitive document content")) == expected
+    assert "Уберите" not in jobs.ERRORS["verification"]
 
 
-def test_batch_routes_results_errors_and_privacy(setup,monkeypatch,caplog):
-    app,alice,bob,root = setup
+def test_batch_routes_results_errors_and_one_time_transfer(setup,monkeypatch,caplog):
+    app,alice,bob,directory = setup
     where,csrf = create(alice)
-    assert "Настроить правило для папок" in alice.get("/redaction/").get_data(as_text=True)
-    assert "Настроить правило для папок" not in bob.get("/redaction/").get_data(as_text=True)
     assert bob.get(where).status_code == bob.get(where+"/archive.zip").status_code == 404
     assert upload(bob,where,token(bob.get("/redaction/")),b"other").status_code == 404
     assert upload(alice,where,"bogus",b"denied").status_code == 400
@@ -99,33 +86,40 @@ def test_batch_routes_results_errors_and_privacy(setup,monkeypatch,caplog):
     bad = alice.post(where+"/files",json=dict(size=jobs.BATCH_MAX_BYTES+1,ext="docx",name="private-name.docx"),
                      headers={"X-CSRF-Token":csrf,"X-Upload-Key":secrets.token_hex(16)})
     assert bad.json["ordinal"] == 4 and "64" in bad.json["error"]
-    assert alice.get(where+"/archive.zip").status_code == alice.get(where+"/files/1/download").status_code == 404
-    def redact(path,ext):
+    assert alice.get(where+"/archive.zip").status_code == 404
+
+    def redact(path,ext,**options):
         assert ext=="txt" and (path.stat().st_mode & 0o777)==0o600
         if path.read_bytes().startswith(b"invalid"):
             raise ValueError("SECRET-TRACE private parser input")
         return "Проверено",{"email":1},["Использован OCR.","Изображения внутри офисного документа опущены.","SECRET-TRACE"]
+
     monkeypatch.setattr(jobs,"redact_file",redact)
-    with app.app_context():
-        db = get_db()
-        assert all(jobs.work(db,root) for _ in range(3)) and not jobs.work(db,root)
+    with closing(jobs.connect_temp(directory)) as db:
+        assert all(jobs.work(db,directory) for _ in range(3)) and not jobs.work(db,directory)
     visible = alice.get(where).get_data(as_text=True)
-    for word in ("Готово 2","Ошибок 2","Использован OCR","Вложенные изображения Office","64 МиБ"):
+    for word in ("Готово 2","Ошибок 2","Использован OCR","Вложенные изображения Office"):
         assert word in visible
     assert all(word not in visible+caplog.text for word in ("private","SECRET-TRACE"))
+    assert alice.head(where+"/files/1/download").status_code == 200
     assert alice.get(where+"/files/1/download").get_data(as_text=True) == "Проверено"
-    assert alice.get(where+"/files/2/download").status_code == bob.get(where+"/files/1/download").status_code == 404
+    assert alice.get(where+"/files/1/download").status_code == 404
+    assert alice.get(where+"/files/2/download").status_code == bob.get(where+"/files/3/download").status_code == 404
     with zipfile.ZipFile(io.BytesIO(alice.get(where+"/archive.zip").data)) as archive:
-        assert archive.namelist() == ["redacted-000001.txt","redacted-000003.txt"]
-        assert archive.read("redacted-000001.txt").decode() == "Проверено"
-    assert {path.name for path in (root/"redaction-batch").iterdir()} == {".lock",".locks"}
-    with app.app_context():
-        objects = get_db().execute("SELECT ext,state,error,result FROM redaction_batch_files").fetchall()
-        assert "private" not in repr([tuple(row) for row in objects])
+        assert archive.namelist() == ["redacted-000003.txt"]
+        assert archive.read("redacted-000003.txt").decode() == "Проверено"
+    assert alice.get(where+"/archive.zip").status_code == 404
+    assert not list((directory / where.rsplit("/",1)[-1]).iterdir())
+    assert b"private original" not in (directory/"queue.sqlite3").read_bytes()
+    assert "Проверено".encode() not in (directory/"queue.sqlite3").read_bytes()
+    for database in (app.config["DATABASE"], app.config["DATABASE"]+"-wal"):
+        path = Path(database)
+        if path.exists():
+            assert b"private original" not in path.read_bytes() and "Проверено".encode() not in path.read_bytes()
 
 
 def test_upload_retries_conflicts_and_restored_queue(setup,monkeypatch):
-    app,alice,_,root = setup
+    _, alice, _, directory = setup
     where,csrf = create(alice)
     key = secrets.token_hex(16)
     assert upload(alice,where,csrf,b"one",key=key).json["ordinal"] == 1
@@ -134,143 +128,167 @@ def test_upload_retries_conflicts_and_restored_queue(setup,monkeypatch):
     assert upload(alice,where,csrf,b"two",key=key).status_code == 409
     multipart = dict(csrf_token=csrf,nonce=secrets.token_hex(16),file=(io.BytesIO(b"two"),"private surname.txt"))
     assert alice.post(where+"/files",data=multipart).status_code == 303
-    monkeypatch.setattr(jobs,"redact_file",lambda p,e: ("результат",{},[]))
-    with app.app_context():
-        db = get_db()
-        source1,source2 = [r["source"] for r in db.execute("SELECT source FROM redaction_batch_files ORDER BY ordinal")]
-        orphan = root/"redaction-batch"/secrets.token_hex(16)
-        orphan.write_bytes(b"interrupted upload")
-        (root/"redaction-batch"/source1).unlink()
+    monkeypatch.setattr(jobs,"redact_file",lambda p,e,**_: ("результат",{},[]))
+    with closing(jobs.connect_temp(directory)) as db:
+        source = db.execute("SELECT batch_id,source FROM redaction_batch_files WHERE ordinal=1").fetchone()
+        (directory / str(source["batch_id"]) / source["source"]).unlink()
         with db:
             db.execute("UPDATE redaction_batch_files SET state='running',attempts=1 WHERE ordinal=2")
-        jobs.recover(db,root)
-        assert not orphan.exists()
+        jobs.recover(db,directory)
         assert [tuple(r) for r in db.execute("SELECT state,error FROM redaction_batch_files ORDER BY ordinal")] == [
             ("failed","missing"),("queued","")]
-        assert jobs.work(db,root)
+        assert jobs.work(db,directory)
     assert upload(alice,where,csrf,b"one",key=key).json["ordinal"] == 1
-    with app.app_context():
-        db = get_db()
-        assert jobs.work(db,root) and not jobs.work(db,root)
+    with closing(jobs.connect_temp(directory)) as db:
+        assert jobs.work(db,directory) and not jobs.work(db,directory)
         assert db.execute("SELECT count(*) FROM redaction_batch_files WHERE state='done'").fetchone()[0] == 2
     assert "private surname" not in alice.get(where).get_data(as_text=True)
 
 
 def test_concurrent_reuploads_claim_once(setup,monkeypatch):
-    app,alice,_,root = setup
+    app,alice,_,directory = setup
     where,csrf = create(alice)
     with alice.session_transaction() as session:
         state = dict(session)
     barrier = Barrier(4)
+
     def send(_):
         client = app.test_client()
         with client.session_transaction() as target:
             target.update(state)
         barrier.wait(timeout=10)
         return upload(client,where,csrf,b"same document").json["ordinal"]
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(send,range(4))) == [1]*4
     called=[]
-    def redact(path,ext):
+    def redact(path,ext,**_):
         called.append(path)
-        time.sleep(0.05)
         return "проверено",{},[]
+
     monkeypatch.setattr(jobs,"redact_file",redact)
     def worker(_):
-        with app.app_context():
+        with closing(jobs.connect_temp(directory)) as db:
             barrier.wait(timeout=10)
-            return jobs.work(get_db(),root)
+            return jobs.work(db,directory)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(worker,range(4))).count(True)==1
     assert len(called)==1
 
 
-def test_pagination_without_a_batch_file_cap(setup):
-    app,alice,_,root = setup
+def test_pagination_and_upload_limits(setup,monkeypatch):
+    _,alice,_,_ = setup
     where,csrf = create(alice)
+    monkeypatch.setattr(jobs,"MAX_FILES",45)
     for i in range(45):
         assert upload(alice,where,csrf,f"document {i}".encode()).status_code == 200
+    assert upload(alice,where,csrf,b"after").status_code == 413
     page = alice.get(where+"?page=2").get_data(as_text=True)
     assert "№ 45" in page and "<td>№ 1 ·" not in page and "Всего 45" in page
 
 
-def test_recovery_during_upload_waits_for_receipt(setup,monkeypatch):
-    app,alice,_,root = setup
+def test_temporary_byte_quota_leaves_only_accepted_source(setup,monkeypatch):
+    _,alice,_,directory = setup
     where,csrf = create(alice)
-    with alice.session_transaction() as session:
-        state = dict(session)
-    writing, release, recovering, finished = Event(), Event(), Event(), Event()
-    original = jobs.record
-    def pause(*args,**kwargs):
-        writing.set()
-        assert release.wait(10)
-        return original(*args,**kwargs)
-    monkeypatch.setattr(jobs,"record",pause)
-    def submit():
-        client = app.test_client()
-        with client.session_transaction() as session:
-            session.update(state)
-        return upload(client,where,csrf,b"original").status_code
-    def restart():
-        with app.app_context():
-            recovering.set()
-            jobs.recover(get_db(),root)
-            finished.set()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        sending = pool.submit(submit)
-        assert writing.wait(10)
-        recovery = pool.submit(restart)
+    monkeypatch.setattr(jobs,"MAX_QUEUED_BYTES",6)
+    assert upload(alice,where,csrf,b"first").status_code == 200
+    assert upload(alice,where,csrf,b"other").status_code == 503
+    assert [p.read_bytes() for p in (directory / where.rsplit("/",1)[-1]).iterdir()] == [b"first"]
+
+
+def test_close_during_worker_discards_input_and_prevents_late_output(setup,monkeypatch):
+    _,alice,bob,directory = setup
+    where,csrf = create(alice)
+    batch = directory / where.rsplit("/",1)[-1]
+    assert upload(alice,where,csrf,b"file").status_code == 200
+    started,closed = Event(),Event()
+
+    def redact(path,ext,*,check_active,**_):
+        started.set()
+        assert closed.wait(5)
+        check_active()
+        pytest.fail("Cancellation should interrupt the worker before any result")
+
+    monkeypatch.setattr(jobs,"redact_file",redact)
+    def work():
+        with closing(jobs.connect_temp(directory)) as db:
+            assert jobs.work(db,directory)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        processing = pool.submit(work)
         try:
-            assert alice.post(where+"/delete",headers={"X-CSRF-Token":csrf}).status_code == 409
-            assert recovering.wait(10) and not finished.wait(0.05)
+            assert started.wait(5)
+            assert bob.post(where+"/delete",data={"csrf_token":token(bob.get("/redaction/"))}).status_code == 404
+            assert alice.post(where+"/delete",data={"csrf_token":csrf}).status_code == 303
+            assert not batch.exists()
         finally:
-            release.set()
-        assert sending.result(timeout=10) == 200
-        recovery.result(timeout=10)
-    with app.app_context():
-        row = get_db().execute("SELECT state,source FROM redaction_batch_files").fetchone()
-        assert row["state"] == "queued" and (root/"redaction-batch"/row["source"]).read_bytes() == b"original"
+            closed.set()
+        processing.result(timeout=5)
+    assert alice.get(where).status_code == 404
+    with closing(jobs.connect_temp(directory)) as db:
+        assert db.execute("SELECT count(*) FROM redaction_batch_files").fetchone()[0] == 0
 
 
-def test_completed_batch_deletion_and_active_transfer(setup,monkeypatch):
-    app,alice,bob,root = setup
+def test_lease_renewal_and_expiration_cleanup(setup):
+    _,alice,_,directory = setup
+    where,csrf = create(alice)
+    batch = int(where.rsplit("/",1)[-1])
+    assert upload(alice,where,csrf,b"private fixture").status_code == 200
+    with closing(jobs.connect_temp(directory)) as db:
+        with db:
+            db.execute("UPDATE redaction_batches SET expires=unixepoch()+10 WHERE id=?", (batch,))
+        assert alice.post(where+"/keepalive",data={"csrf_token":csrf}).status_code == 204
+        assert db.execute("SELECT expires-unixepoch() FROM redaction_batches WHERE id=?", (batch,)).fetchone()[0] > 60
+        with db:
+            db.execute("UPDATE redaction_batches SET expires=unixepoch()-1 WHERE id=?", (batch,))
+        assert alice.post(where+"/keepalive",data={"csrf_token":csrf}).status_code == 404
+        assert alice.get(where).status_code == 404
+        jobs.expire(db,directory)
+        assert db.execute("SELECT count(*) FROM redaction_batches").fetchone()[0] == 0
+    assert not (directory/str(batch)).exists()
+
+
+def test_cleaner_removes_directory_left_by_interrupted_cancellation(setup):
+    _,alice,_,directory = setup
+    where,csrf = create(alice)
+    batch = int(where.rsplit("/",1)[-1])
+    assert upload(alice,where,csrf,b"private fixture").status_code == 200
+    with closing(jobs.connect_temp(directory)) as db:
+        with db:
+            db.execute("DELETE FROM redaction_batches WHERE id=?", (batch,))
+        assert (directory/str(batch)).is_dir()
+        jobs.expire(db,directory)
+    assert not (directory/str(batch)).exists()
+
+
+def test_isolated_parser_checks_cancellation_and_removes_scratch(tmp_path):
+    from app.privacy.files import extract_isolated
+
+    source = tmp_path/"fixture"
+    source.write_bytes(b"input")
+
+    def cancel():
+        raise jobs.BatchCancelled
+
+    with pytest.raises(jobs.BatchCancelled):
+        extract_isolated(source,"txt",check_active=cancel)
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_interrupted_transfer_releases_result_without_consuming_it(setup,monkeypatch):
+    _,alice,_,directory = setup
     where,csrf = create(alice)
     assert upload(alice,where,csrf,b"file").status_code == 200
-    url = where+"/delete"
-    assert bob.post(url,headers={"X-CSRF-Token":token(bob.get("/redaction/"))}).status_code == 404
-    assert alice.post(url,headers={"X-CSRF-Token":csrf}).status_code == 409
-    monkeypatch.setattr(jobs,"redact_file",lambda path,ext:("result",{},[]))
-    with app.app_context():
-        assert jobs.work(get_db(),root)
-    transfer = alice.get(where+"/archive.zip",buffered=False)
-    assert transfer.status_code == 200
-    assert alice.post(url,headers={"X-CSRF-Token":csrf}).status_code == 409
-    transfer.close()
-    assert alice.post(url,headers={"X-CSRF-Token":csrf}).status_code == 303
-    for suffix in ("","/archive.zip","/files/1/download"):
-        assert alice.get(where+suffix).status_code == 404
-    with app.app_context():
-        assert all(get_db().execute("SELECT count(*) FROM "+table).fetchone()[0]==0 for table in
-                   ("redaction_batches","redaction_batch_files","redaction_batch_receipts"))
-    other,_ = create(alice)
-    assert other!=where
-
-
-def test_upgrade_identifies_results_from_older_rules(setup, monkeypatch):
-    from app import redaction
-
-    app, user, other, root = setup
-    where, csrf = create(user)
-    assert upload(user, where, csrf, b"document").status_code == 200
-    monkeypatch.setattr(jobs, "redact_file", lambda path, ext: ("Проверено", {}, []))
-    with app.app_context():
-        db = get_db()
-        assert jobs.work(db, root)
-        with db:
-            db.execute("ALTER TABLE redaction_batch_files DROP COLUMN legacy_rules")
-            db.execute("ALTER TABLE redactions DROP COLUMN legacy_rules")
-        redaction.init_db(db)
-    assert "по прежним правилам" in user.get(where).get_data(as_text=True)
-    assert other.get(where).status_code == 404
-    fresh, _ = create(user)
-    assert "по прежним правилам" not in user.get(fresh).get_data(as_text=True)
+    monkeypatch.setattr(jobs,"redact_file",lambda path,ext,**_:("result",{},[]))
+    with closing(jobs.connect_temp(directory)) as db:
+        assert jobs.work(db,directory)
+    download = where+"/files/1/download"
+    transfer = alice.get(download,buffered=False)
+    try:
+        assert transfer.status_code == 200
+        assert alice.get(download).status_code == 409
+    finally:
+        transfer.close()
+    assert alice.get(download).get_data(as_text=True) == "result"
+    assert alice.get(download).status_code == 404

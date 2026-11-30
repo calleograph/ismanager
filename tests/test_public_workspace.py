@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from app import create_app
 from app.auth import digest
 from app.db import get_db
+from app.redaction_batch import get_temp_db
 from test_platform import token
 
 
@@ -26,10 +27,12 @@ def test_public_modules_keep_independent_owners(tmp_path):
     assert alice.post("/redaction/batches", data={"nonce": nonce}).status_code == 400
     batch = alice.post("/redaction/batches", data=dict(nonce=nonce, csrf_token=csrf,
                                                         file=(io.BytesIO(b"example"), "example.txt"))).location
+    with app.app_context():
+        assert get_db().execute("SELECT count(*) FROM users").fetchone()[0] == 0
     job = alice.post("/transcription/", data=dict(media=(io.BytesIO(b"fixture"), "sample.ogg"), csrf_token=csrf)).location
     assert alice.get(batch).status_code == alice.get(job).status_code == 200
     batch_link = f'href="{batch}"'
-    assert batch_link in alice.get("/").get_data(as_text=True)
+    assert batch_link not in alice.get("/").get_data(as_text=True)
     assert batch_link not in bob.get("/").get_data(as_text=True)
     assert bob.get(batch).status_code == bob.get(job).status_code == bob.get(job + "/status").status_code == 404
     assert bob.get(batch + "/archive.zip").status_code == 404
@@ -40,12 +43,13 @@ def test_public_modules_keep_independent_owners(tmp_path):
     assert alice.post("/login", data=dict(username="admin", password=pw, csrf_token=csrf)).location == "/account"
     alice.post("/account", data=dict(action="password", current=pw, new=pw+"yes", repeat=pw+"yes", csrf_token=token(alice.get("/account"))))
     assert alice.get(job).status_code == 404
+    assert alice.get(batch).status_code == 404
     assert alice.get("/admin/").status_code == 200
     alice.post("/logout", data=dict(csrf_token=token(alice.get("/account"))))
     assert alice.get(job).status_code == 200 and alice.get("/admin/").location == "/login"
 
 
-def test_concurrent_first_submissions_share_one_guest_owner(tmp_path):
+def test_concurrent_submissions_share_a_temporary_browser_owner(tmp_path):
     app = create_app(dict(TESTING=True, DATA_DIR=str(tmp_path), SECRET_KEY=secrets.token_hex(32)))
     guest = app.test_client()
     csrf = token(guest.get("/redaction/"))
@@ -62,8 +66,9 @@ def test_concurrent_first_submissions_share_one_guest_owner(tmp_path):
     with ThreadPoolExecutor(max_workers=4) as workers:
         assert list(workers.map(submit, range(4))) == [303] * 4
     with app.app_context():
-        counts = get_db().execute("SELECT count(*),count(distinct owner) FROM redaction_batches").fetchone()
+        counts = get_temp_db().execute("SELECT count(*),count(distinct owner) FROM redaction_batches").fetchone()
         assert tuple(counts) == (4, 1)
+        assert get_db().execute("SELECT count(*) FROM users").fetchone()[0] == 0
 
 
 def test_overview_orders_simultaneous_materials(tmp_path):
@@ -77,9 +82,7 @@ def test_overview_orders_simultaneous_materials(tmp_path):
                            ("guest:" + digest("example-workspace"),)).lastrowid
         db.executemany("INSERT INTO transcripts(id,owner,filename,created) VALUES (?,?,?,?)",
                        ((f"job-{i}", owner, f"file-{i}", stamp) for i in range(8)))
-        db.execute("INSERT INTO redaction_batches(owner,created,nonce) VALUES(?,?,?)",
-                   (owner, stamp, "example"))
     html = guest.get("/").text
     assert re.findall(r'href="(/redaction/batches/[0-9]+|/transcription/job-[0-9]+)"', html) == [
-        "/redaction/batches/1", *(f"/transcription/job-{i}" for i in range(7, 2, -1)),
+        *(f"/transcription/job-{i}" for i in range(7, 1, -1)),
     ]

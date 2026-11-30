@@ -1,24 +1,40 @@
 'use strict';
 (() => {
   const form = document.querySelector('#batch-upload, [data-batch-create]');
-  if (!form) return;
-  const field = form.querySelector('[type=file]');
-  const csrf = form.elements.csrf_token.value;
-  const prefix = form.elements.nonce.value.slice(0, 16);
+  const sessionForm = document.getElementById('batch-session');
+  if (!form && !sessionForm) return;
+  const field = form?.querySelector('[type=file]');
+  const csrf = (sessionForm || form).elements.csrf_token.value;
+  const prefix = form?.elements.nonce.value.slice(0, 16);
   const ready = new WeakSet();
   const keys = new WeakMap();
-  const starting = Boolean(form.dataset.batchCreate);
+  const starting = Boolean(form?.dataset.batchCreate);
   const status = document.getElementById(starting ? 'redaction-status' : 'batch-upload-status');
   const errorBox = document.getElementById(starting ? 'redaction-error' : 'batch-upload-error');
   const link = document.getElementById('batch-upload-link');
-  const formats = new Set(form.dataset.formats.split(','));
+  const formats = new Set(form?.dataset.formats.split(','));
   let counter = 0;
   let busy = false;
   let refreshTimer;
   let uploadVersion = 0;
-  let address = starting ? null : {id: form.dataset.batchId, url: location.pathname, upload: form.action};
-  const labels = window.batchFileLabels;
-  if (address) labels?.display(address.id,document);
+  let address = sessionForm && {url: location.href, upload: form?.action,
+    cancel: sessionForm.action, keepalive: sessionForm.dataset.keepalive};
+  let transferring = false;
+  let finished = false;
+
+  window.addEventListener('pagehide', () => {
+    clearTimeout(refreshTimer);
+    if (!address?.cancel || transferring || finished) return;
+    const body = new URLSearchParams({csrf_token: csrf});
+    if (!navigator.sendBeacon?.(address.cancel, body)) {
+      fetch(address.cancel, {method:'POST', body, credentials:'same-origin', keepalive:true}).catch(() => {});
+    }
+  });
+
+  function scheduleRefresh(delay = 5000) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refresh, delay);
+  }
 
 
   async function post(url, options) {
@@ -33,7 +49,7 @@
     if (!response.ok || !result) {
       const hint = response.status === 413
         ? 'Прокси не принял файл такого размера. Добавьте файл меньшего размера или попросите администратора проверить ограничение загрузки.'
-        : 'Сервер не подтвердил действие. Проверьте историю и откройте форму заново. Если ошибка повторится, сообщите администратору время попытки.';
+        : 'Сервер не подтвердил действие. Повторите его в этой вкладке. Если ошибка повторится, сообщите администратору время попытки.';
       throw new Error((response.headers.get('X-IS-Error') === 'request' && result?.error) || hint);
     }
     return result;
@@ -52,16 +68,14 @@
   }
 
   document.addEventListener('submit',async event => {
-    const deletion = event.target.closest('form[data-delete-batch]');
-    if (!deletion) return;
+    if (event.target !== sessionForm) return;
     event.preventDefault();
-    const message = deletion.querySelector('[role=alert]');
-    if (busy) { message.textContent = 'Дождитесь завершения загрузки.'; return; }
-    const button = deletion.querySelector('button');
+    const message = sessionForm.querySelector('[role=alert]');
+    const button = sessionForm.querySelector('button');
     button.disabled = true;
     try {
-      const result = await post(deletion.action, {headers:{'X-CSRF-Token':csrf}});
-      labels?.forget(deletion.dataset.deleteBatch);
+      const result = await post(sessionForm.action, {headers:{'X-CSRF-Token':csrf}});
+      finished = true;
       location.assign(result.url);
     } catch (error) {
       message.textContent = error.message;
@@ -69,12 +83,12 @@
     }
   });
 
-  field.addEventListener('change', () => {
+  field?.addEventListener('change', () => {
     errorBox.textContent = '';
     field.removeAttribute('aria-invalid');
     status.textContent = '';
   });
-  form.addEventListener('submit', async event => {
+  form?.addEventListener('submit', async event => {
     if (event.defaultPrevented || (starting && field.files.length < 2 && !busy)) return;
     event.preventDefault();
     if (busy) return;
@@ -99,6 +113,7 @@
         address = await post(form.dataset.batchCreate, {body, headers: {'X-CSRF-Token': csrf}});
         link.href = address.url;
         link.hidden = false;
+        scheduleRefresh(25000);
       }
       for (const [index, file] of files.entries()) {
         if (ready.has(file)) continue;
@@ -107,19 +122,18 @@
         const headers = {'X-CSRF-Token': csrf, 'X-Upload-Key': keys.get(file)};
         const dot = file.name.lastIndexOf('.');
         const ext = dot < 0 ? '' : file.name.slice(dot + 1).toLowerCase();
-        let receipt;
         if (file.size > Number(form.dataset.limit) || !formats.has(ext)) {
           headers['Content-Type'] = 'application/json';
-          receipt = await post(address.upload, {headers, body: JSON.stringify({ext,size:file.size,hint:invalidHint(file)})});
+          await post(address.upload, {headers, body: JSON.stringify({ext,size:file.size,hint:invalidHint(file)})});
         } else {
           headers['Content-Type'] = 'application/octet-stream';
-          receipt = await post(address.upload + '?ext=' + encodeURIComponent(ext), {headers, body:file});
+          await post(address.upload + '?ext=' + encodeURIComponent(ext), {headers, body:file});
         }
-        labels?.remember(address.id,receipt.ordinal,file.name);
         ready.add(file);
       }
       if (starting) {
         form.dispatchEvent(new Event('is-manager:saved', {bubbles:true}));
+        transferring = true;
         location.assign(address.url);
       } else {
         field.value = '';
@@ -133,34 +147,54 @@
       field.disabled = false;
       if (starting) form.elements.text.readOnly = false;
       busy = false;
-      if (!starting) refresh(true);
+      if (!starting && !finished) refresh();
     }
   });
 
   document.addEventListener('click', event => {
-    if (!event.target.closest('[data-refresh-batch]')) return;
-    event.preventDefault();
-    refresh(true);
+    const refreshLink = event.target.closest('[data-refresh-batch]');
+    if (refreshLink) {
+      event.preventDefault();
+      refresh(refreshLink.href);
+    }
+    if (event.target.closest('[data-batch-download]')) scheduleRefresh();
+    if (event.target === link && address) transferring = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && sessionForm) refresh();
   });
 
   let refreshVersion = 0;
-  async function refresh(force = false) {
+  async function refresh(url) {
     const requestNumber = ++refreshVersion;
     clearTimeout(refreshTimer);
+    if (finished || transferring || !address) return;
     const panel = document.getElementById('batch-results');
-    if (!panel || (!force && !Number(panel.dataset.pending))) return;
     const version = uploadVersion;
-    if (!busy && !document.hidden) {
-      try {
-        const res = await fetch(location.href, {headers:{'X-IS-Fragment':'batch-results'}, cache:'no-store'});
-        if (!res.ok) throw new Error();
+    try {
+      const res = panel && !busy && !document.hidden
+        ? await fetch(url || address.url, {headers:{'X-IS-Fragment':'batch-results'}, cache:'no-store'})
+        : await fetch(address.keepalive, {method:'POST', headers:{'X-CSRF-Token':csrf}, cache:'no-store'});
+      if (version !== uploadVersion || requestNumber !== refreshVersion) return;
+      if (res.status === 404 || res.status === 410) {
+        if (panel) {
+          panel.querySelector('h2').textContent = 'Временные данные удалены';
+          panel.replaceChildren(panel.querySelector('h2'));
+          sessionForm.hidden = true;
+          if (form) form.closest('details').hidden = true;
+        } else {
+          address = null;
+          if (link) link.hidden = true;
+        }
+        return;
+      }
+      if (panel && res.ok && res.status !== 204) {
         const fresh = new DOMParser().parseFromString(await res.text(),'text/html').getElementById('batch-results');
         if (!fresh) throw new Error();
-        if (version !== uploadVersion || requestNumber !== refreshVersion) return;
-        labels?.display(address.id, fresh);
         const active = document.activeElement;
         const selected = window.getSelection();
         if (selected.isCollapsed || !panel.contains(selected.anchorNode)) {
+          if (url) address.url = url;
           if (!panel.isEqualNode(fresh)) {
             const keepFocus = panel.contains(active);
             panel.replaceWith(fresh);
@@ -169,11 +203,13 @@
               (same || fresh.querySelector('h2')).focus({preventScroll:true});
             }
           }
-          if (!Number(fresh.dataset.pending)) return;
         }
-      } catch { /* Retry on the same page after a temporary network failure. */ }
+      }
+    } catch { /* Retry while this tab remains open. */ }
+    if (version === uploadVersion && requestNumber === refreshVersion) {
+      const pending = Number(document.getElementById('batch-results')?.dataset.pending);
+      scheduleRefresh(pending ? 5000 : 25000);
     }
-    if (version === uploadVersion && requestNumber === refreshVersion) refreshTimer = setTimeout(() => refresh(force), 5000);
   }
-  refreshTimer = setTimeout(refresh, 5000);
+  if (sessionForm) scheduleRefresh();
 })();

@@ -20,18 +20,20 @@ def create_app(config=None):
     import hmac
     import os
     import secrets
+    import tempfile
     import time
     from datetime import timedelta
     from pathlib import Path
 
-    from flask import Flask, abort, g, redirect, render_template, request, session, url_for
+    from flask import Flask, Request, abort, g, redirect, render_template, request, session, url_for
     from werkzeug.exceptions import ClientDisconnected, HTTPException
 
-    from . import admin, auth, db, llm_catalog, network, passwords, redaction, redaction_batch, threats, transcription
+    from . import admin, auth, db, llm_catalog, network, passwords, redaction, redaction_batch, redaction_legacy, threats, transcription
 
     app = Flask(__name__)
     app.config.from_mapping(
         DATA_DIR=os.getenv("DATA_DIR", "/data"),
+        REDACTION_TMP_DIR=os.getenv("REDACTION_TMP_DIR"),
         SECRET_KEY=os.getenv("SECRET_KEY"),
         SESSION_COOKIE_NAME="ismanager_session",
         SESSION_COOKIE_SAMESITE="Lax",
@@ -68,6 +70,17 @@ def create_app(config=None):
     directory = Path(app.config["DATA_DIR"])
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     app.config.setdefault("DATABASE", os.getenv("DATABASE") or str(directory / "ismanager.sqlite3"))
+    if app.testing and not app.config["REDACTION_TMP_DIR"]:
+        app.config["REDACTION_TMP_DIR"] = directory / ".redaction-test"
+
+    class IsManagerRequest(Request):
+        def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+            if self.path.startswith("/redaction/"):
+                folder = redaction_batch.temp_directory(app.config["REDACTION_TMP_DIR"])
+                return tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+b", dir=folder)
+            return super()._get_file_stream(total_content_length, content_type, filename, content_length)
+
+    app.request_class = IsManagerRequest
     modules = (auth, admin, transcription, redaction, passwords, threats)
     for module in modules:
         app.register_blueprint(module.bp)
@@ -82,6 +95,7 @@ def create_app(config=None):
                 module.init_db(connection)
         llm_catalog.init_db(connection)
         connection.commit()
+        redaction_legacy.purge(connection, directory)
 
     def csrf_token():
         return session.setdefault("csrf", secrets.token_urlsafe(32))
@@ -94,7 +108,7 @@ def create_app(config=None):
     def authorize():
         if request.endpoint == "passwords.generate":
             request.max_content_length = 12000
-        elif request.endpoint == "redaction.save_preview":
+        elif request.endpoint == "redaction.export_result":
             request.max_form_memory_size = 9 * 1024**2
         g.user = None
         if request.endpoint in {"static", "health"}:
@@ -127,12 +141,13 @@ def create_app(config=None):
             ):
                 hint = "Форма устарела. Обновите страницу и повторите отправку. Если вы прикрепляли файл, выберите его снова."
                 if request.endpoint in redaction_uploads:
-                    hint = ("Не удалось подтвердить сеанс загрузки. Откройте форму обезличивания заново или обновите "
-                            "страницу пакета, затем выберите файлы ещё раз. Если ошибка повторится, сообщите "
+                    hint = ("Не удалось подтвердить сеанс загрузки. Откройте форму обезличивания заново, "
+                            "выберите файлы и повторите отправку. Если ошибка повторится, сообщите "
                             "администратору время попытки.")
                 abort(400, description=hint)
         if public and g.user is None:
-            g.user = auth.browser_workspace(create=request.method == "POST" and request.blueprint != "passwords")
+            g.user = auth.browser_workspace(create=request.method == "POST"
+                                            and request.blueprint not in {"passwords", "redaction"})
 
     @app.after_request
     def headers(response):
@@ -159,10 +174,6 @@ def create_app(config=None):
         recent = db.get_db().execute("""
             SELECT 'transcript' AS kind, id, filename AS title, created AS stamp, NULL AS stage
                 FROM (SELECT id,filename,created FROM transcripts WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
-            UNION ALL SELECT 'redaction', id, 'Обезличивание №' || id, created, NULL
-                FROM (SELECT id,created FROM redactions WHERE user_id=:owner ORDER BY created DESC,id DESC LIMIT 6)
-            UNION ALL SELECT 'batch', id, (CASE WHEN single_file THEN 'Файл № ' ELSE 'Пакет № ' END) || id, created, NULL
-                FROM (SELECT id,created,single_file FROM redaction_batches WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
             UNION ALL SELECT 'threat', id, name, updated, stage
                 FROM (SELECT id,name,updated,stage FROM threat_models WHERE owner=:owner ORDER BY updated DESC,id DESC LIMIT 6)
             ORDER BY stamp DESC, kind, id DESC LIMIT 6
@@ -174,9 +185,12 @@ def create_app(config=None):
         title, hint = HTTP_ERRORS.get(exc.code, ("Не удалось выполнить запрос", "Откройте свой раздел и повторите действие."))
         if isinstance(exc, ClientDisconnected) and request.endpoint in redaction_uploads:
             title = "Получена только часть запроса"
-            hint = "Проверьте соединение. Затем откройте историю и повторите отправку файлов, которые в ней не появились."
+            hint = "Проверьте соединение и повторите отправку в открытой вкладке."
         elif exc.description != type(exc).description:
             hint = exc.description
+        elif exc.code == 404 and request.path.startswith("/redaction/"):
+            title = "Временный результат недоступен"
+            hint = "Откройте обезличивание и запустите обработку заново."
         elif exc.code == 413:
             hint = {
                 "redaction.index": redaction_batch.FORM_LIMIT_HINT,

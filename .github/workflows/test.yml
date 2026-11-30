@@ -75,12 +75,16 @@ jobs:
           "$RUNNER_TEMP/network-test/bin/python" -m tests.live_http_proxy "$web" "$worker" "$models"
       - name: Back up and restore a new installation
         run: |
+          test "$(docker compose exec -T web stat -f -c %T /run/ismanager-redaction)" = tmpfs
+          docker compose exec -T web sh -c 'echo volatile > /run/ismanager-redaction/test-private-content'
+          test "$(docker compose exec -T redactor cat /run/ismanager-redaction/test-private-content)" = volatile
           docker compose exec -T web sh -c 'echo before > /data/ci-snapshot'
           docker compose exec -T web sh -c 'mkdir -p /data/redaction-batch && echo synthetic > /data/redaction-batch/backup-test'
           ./scripts/manage.py backup
           archive=$(find .runtime/backups -name '*.tar' -type f -print -quit)
           tar -xOf "$archive" data.tar.gz | tar -tzf - > "$RUNNER_TEMP/ismanager-archive-contents"
           if grep -q redaction-batch/backup-test "$RUNNER_TEMP/ismanager-archive-contents"; then exit 1; fi
+          if grep -q test-private-content "$RUNNER_TEMP/ismanager-archive-contents"; then exit 1; fi
           docker compose exec -T web sh -c 'echo after > /data/ci-snapshot'
           ./scripts/manage.py restore "$archive"
           test "$(docker compose exec -T web cat /data/ci-snapshot)" = before

@@ -14,9 +14,9 @@ import tempfile
 from io import BytesIO
 from zipfile import ZipFile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
-from tests.live_network import EXCEL_CSV, SAMPLE, docker, login, published_port, wait_healthy
+from tests.live_network import EXCEL_CSV, SAMPLE, docker, login, published_port, volatile_volume, wait_healthy
 
 
 def eventually(check, seconds=180):
@@ -47,12 +47,15 @@ def run(web_image, worker_image, model_volume):
         for volume in (data, watch):
             docker("volume", "create", volume)
             remove("volume", "rm", volume)
+        volatile = prefix + "-redaction"
+        memory = volatile_volume(volatile)
+        remove("volume", "rm", volatile)
         docker("run", "-d", "--name", dc, "--hostname", "dc", "--network", prefix, "--network-alias", "dc",
                "-e", "WATCH_SHARE=1", "-e", "USER_PASS", "-e", "SERVICE_PASS", fixture_image, env=env)
         remove("rm", "-f", dc)
         docker("run", "-d", "--name", web, "--network", prefix, "-p", "127.0.0.1::8443",
                "-e", "ACCESS_MODE=http", "-e", "SECRET_KEY", "-v", data + ":/data",
-               "-v", watch + ":/watch:ro", web_image, env=env)
+               "-v", watch + ":/watch:ro", *memory, web_image, env=env)
         remove("rm", "-f", web)
         wait_healthy(web)
         initial = docker("exec", web, "flask", "--app", "app", "admin-password", "--if-missing")
@@ -64,7 +67,7 @@ def run(web_image, worker_image, model_volume):
         docker("run", "-d", "--name", redactor, "--network", prefix, "--cap-drop", "ALL", "-e", "SECRET_KEY",
                "-e", "WATCH_POLL_SECONDS=2", "-v", data + ":/data", "-v", watch + ":/watch",
                "--health-cmd", "python -m app.redaction_worker health", "--health-interval", "3s",
-               web_image, "python", "-m", "app.redaction_worker", env=env)
+               *memory, web_image, "python", "-m", "app.redaction_worker", env=env)
         remove("rm", "-f", redactor)
         wait_healthy(redactor)
         docker("run", "-d", "--name", meetings, "--network", prefix, "--cap-drop", "ALL", "-e", "SECRET_KEY",
@@ -166,6 +169,12 @@ with sqlite3.connect('/data/ismanager.sqlite3') as db:
         assert "Закрыта" in content and "Проверено; вручную Ответ отправлен" in content and "В работе" in content
         assert not any(value in content for value in ("synthetic test phrase", "fir birch sample phrase"))
         assert exists(dc, "/srv/watch-input/private-name.csv")
+        docker("exec", web, "python", "-c", """
+import sqlite3
+with sqlite3.connect('/data/ismanager.sqlite3') as db:
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name IN ('redactions','redaction_batch_files')").fetchone()
+    assert db.execute("SELECT f.timed_text FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id WHERE r.kind='redaction'").fetchone()==('',)
+""")
         print("Доменная папка дала обезличенный TXT с нейтральным именем. Оригинал сохранён.", flush=True)
         check_batch(page, origin, ticket)
 
@@ -182,22 +191,19 @@ def check_batch(page, origin, ticket):
     files.locator("xpath=ancestor::form").locator('button[type="submit"]').first.click()
     page.wait_for_url(re.compile(r"/redaction/batches/[^/]+/?$"), timeout=60000)
     details = page.url.rstrip("/")
-    def archive_ready():
-        reply = page.request.get(details + "/archive.zip")
-        if reply.status != 200 or not reply.body().startswith(b"PK"):
-            return False
-        with ZipFile(BytesIO(reply.body())) as archive:
-            names = archive.namelist()
-            if len(names) != 3:
-                return False
-            assert all(re.fullmatch(r"[\w.-]+\.txt", name) and "private" not in name for name in names)
-            text = "\n".join(archive.read(name).decode("utf-8") for name in names)
-            assert all(marker in text for marker in ("Закрыта", "Решена", "Заявка", "Проверено; вручную Ответ отправлен"))
-            assert not any(marker in text for marker in (
-                "blue otter", "synthetic test phrase", "fir birch sample phrase", "north fern sample phrase", "broken document",
-            ))
-        return True
-    eventually(archive_ready)
+    expect(page.get_by_role("link", name="Скачать TXT", exact=True)).to_have_count(3, timeout=180000)
+    reply = page.request.get(details + "/archive.zip")
+    assert reply.status == 200
+    with ZipFile(BytesIO(reply.body())) as archive:
+        names = archive.namelist()
+        assert len(names) == 3
+        assert all(re.fullmatch(r"[\w.-]+\.txt", name) and "private" not in name for name in names)
+        text = "\n".join(archive.read(name).decode("utf-8") for name in names)
+        assert all(marker in text for marker in ("Закрыта", "Решена", "Заявка", "Проверено; вручную Ответ отправлен"))
+        assert not any(marker in text for marker in (
+            "blue otter", "synthetic test phrase", "fir birch sample phrase", "north fern sample phrase", "broken document",
+        ))
+    assert page.request.get(details + "/archive.zip").status in (404, 410)
     print("Пакет CSV и LOG принят в Chromium. Три проверенных TXT скачаны в ZIP, повреждённый PDF изолирован.")
 
 

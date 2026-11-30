@@ -1,17 +1,27 @@
 {% extends "base.html" %}
-{% set title = 'Обезличивание файла №' if batch.single_file else 'Пакет №' %}
-{% block title %}{{ title }} {{ batch.id }} · IS Manager{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">{% endblock %}
+{% set title = 'Обезличивание файла' if batch.single_file else 'Обезличивание файлов' %}
+{% block title %}{{ title }} · IS Manager{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">
+{% if counts.get('running') or counts.get('queued') %}<noscript><meta http-equiv="refresh" content="15"></noscript>{% endif %}
+{% endblock %}
 {% block content %}
 <a href="{{ url_for('redaction.index') }}">← Обезличивание</a>
-<h1>{{ title }} {{ batch.id }}</h1>
-{% if batch.single_file %}<p>Файл обрабатывается в фоне по полному профилю. Можно закрыть вкладку и вернуться из истории.</p>{% endif %}
-<details class="panel batch-add"{% if batch.single_file %} hidden{% elif not total or batch_error %} open{% endif %}>
+<h1>{{ title }}</h1>
+<p>Файлы обрабатываются по полному профилю. Скачайте результат в этой вкладке. После выдачи файла и при закрытии вкладки временные данные удаляются.</p>
+{% if not batch.single_file %}
+<details class="panel batch-add"{% if not total or batch_error %} open{% endif %}>
   <summary>Добавить файлы</summary>
-  <p>Оставьте вкладку открытой до окончания передачи.</p>
   {% include "redaction/batch_upload.html" %}
   <details><summary>Поддерживаемые форматы</summary><p>{{ formats|join(', ')|upper }}</p></details>
 </details>
+{% endif %}
+<form method="post" action="{{ url_for('redaction.delete_batch',batch_id=batch.id) }}" id="batch-session"
+      data-batch-id="{{ batch.id }}" data-keepalive="{{ url_for('redaction.batch_keepalive',batch_id=batch.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="secondary" type="submit">Завершить и удалить данные</button>
+  <p role="alert"></p>
+</form>
 {% include "redaction/batch_results.html" %}
 {% endblock %}
 {% block scripts %}<script defer src="{{ url_for('static',filename='redaction_batch.js') }}"></script>{% endblock %}

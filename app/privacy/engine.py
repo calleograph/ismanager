@@ -2,7 +2,7 @@
 
 Одна сессия (Anonymizer) — одна встреча или один документ лаборатории: замены согласованы внутри сессии (одно лицо — одно обозначение,
 один сервер — «[сервер 1]» во всех фрагментах) и нигде не сохраняются; между встречами соответствие не переносится.
-Секреты маскируются всегда, независимо от профиля. После замены текст проверяется повторно: найденный секрет — ошибка (fail closed).
+Секреты маскируются всегда, независимо от профиля. Повторная проверка скрывает обнаруженные остаточные значения.
 В журнал попадают только категории и числа; исходный текст, найденные значения и таблица замен не пишутся.
 """
 from __future__ import annotations
@@ -13,9 +13,9 @@ from dataclasses import dataclass, field
 
 from . import names as nm
 from .patterns import find_structured
-from .guard import mask_secrets
 from . import faceless
 from .secrets import Found, find_secrets, shadow
+from .verify import OMISSION_WARNING, clean_residuals
 
 # ---------------------------------------------------------------------------------------------------- категории
 CATEGORIES: dict[str, str] = {
@@ -203,6 +203,18 @@ class Result:
         if self.field_secret_count:
             counts["secret"] += self.field_secret_count
         return dict(counts)
+
+    def remove_residuals(self, detect) -> bool:
+        corrected, findings, omitted = clean_residuals(self.text, detect)
+        if corrected == self.text:
+            return False
+        self.text = corrected
+        self.replacements.extend(Replacement(hit.start, hit.end, hit.category, hit.rule, original, replacement)
+                                 for hit, original, replacement in findings)
+        warning = OMISSION_WARNING if omitted else "Остаточные данные скрыты при дополнительной проверке."
+        if warning not in self.warnings:
+            self.warnings.append(warning)
+        return True
 
 
 _LEMMA_TOKEN = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:[-.][A-Za-zА-Яа-яЁё0-9]+)*")
@@ -619,16 +631,8 @@ class Anonymizer:
         return res
 
     def _verify(self, res: Result) -> None:
-        """Повторная проверка результата: секрет после замены — ошибка; фамилия участника, оставшаяся в тексте, — дозаменяется с предупреждением."""
-        left = find_secrets(res.text)                       # один поиск на каждую версию текста (раньше чистый текст проверялся дважды)
-        for _ in range(2):
-            if not left:
-                break
-            res.text, n = mask_secrets(res.text)
-            res.warnings.append(f"При повторной проверке скрыто секретов: {n}")
-            left = find_secrets(res.text)
-        if left:
-            raise PrivacyError("verification_failed", "После обезличивания в тексте остался секрет (правило " + left[0].rule + "): отправка остановлена.")
+        """Повторно скрывает секреты и пропущенные фамилии участников."""
+        res.remove_residuals(find_secrets)
         if not self.policy.use_ner or self.policy.action("person") == "keep":
             return
         surnames = {p.parts.surname for p in self.roster.people if p.participant and p.parts.surname and len(p.parts.surname) > 2}

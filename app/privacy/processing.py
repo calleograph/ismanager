@@ -3,9 +3,9 @@ from collections import Counter
 import re
 import time
 
-from .engine import Anonymizer, Policy, PrivacyError, Term
+from .engine import Anonymizer, Policy, PrivacyError, Result, Term
 from .files import MAX_TEXT
-from .verify import independent_check
+from .verify import OMITTED, OMISSION_WARNING, independent_findings
 from .guard import MASK
 from .known_values import mask_known_values
 from .secrets import mask_explicit_fields
@@ -46,28 +46,17 @@ def policy_for(profile, glossary="", groups=None):
 
 
 def verified(engine, source):
-    policy = engine.policy
     result = engine.process(source)
-    if independent_check(result.text, policy):
-        labels = {r.replacement for r in result.replacements if r.replacement.startswith("[")}
-        remaining, field_masks = mask_explicit_fields(result.text, ignored_repeats=labels)
-        if field_masks and not independent_check(remaining, policy):
-            result.text = remaining
-            result.field_secret_count += field_masks
-            result.warnings.append("Проведён дополнительный проход.")
-            return result
-        again = engine.process(remaining)
-        # A broad address/organization span can replace the already redacted field
-        # with its own label. Normalize explicit fields on the final text as well.
-        labels.update(r.replacement for r in again.replacements if r.replacement.startswith("["))
-        again.text, final_masks = mask_explicit_fields(again.text, ignored_repeats=labels)
-        if independent_check(again.text, policy):
-            raise PrivacyError("verification_failed", "Повторная проверка обнаружила остаточные данные. Выдача результата остановлена.")
-        result.text = again.text
-        result.replacements.extend(again.replacements)
-        result.field_secret_count += field_masks + final_masks
-        result.warnings.extend(again.warnings + ["Проведён дополнительный проход."])
+    result.remove_residuals(lambda text: independent_findings(text, engine.policy))
     return result
+
+
+def _known_secrets(result):
+    return {
+        hit.original for hit in result.replacements
+        if hit.category == "secret" and len(hit.original.strip()) >= 4
+        and MASK not in hit.original and not hit.replacement.startswith(OMITTED)
+    }
 
 
 def analyze(source, profile="faceless", glossary="", groups=None):
@@ -79,6 +68,16 @@ def analyze(source, profile="faceless", glossary="", groups=None):
     source, n = mask_explicit_fields(source)
     result = verified(Anonymizer(policy), source)
     result.field_secret_count += n
+    for _ in range(3):
+        result.text, repeated = mask_known_values(result.text, _known_secrets(result))
+        if not repeated:
+            return result
+        result.field_secret_count += repeated
+        if not result.remove_residuals(lambda text: independent_findings(text, policy)):
+            return result
+    result.text = OMITTED
+    if OMISSION_WARNING not in result.warnings:
+        result.warnings.append(OMISSION_WARNING)
     return result
 
 
@@ -121,13 +120,30 @@ def sections(text, engine=None):
         yield text[start:]
 
 
-def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *, on_progress=None):
+def _append_checked(parts, text, detect):
+    if parts and detect(parts[-1][-1024:] + text[:1024]):
+        previous = parts[-1]
+        reviewed = Result(previous + text, [])
+        if reviewed.remove_residuals(detect):
+            parts[-1] = reviewed.text[:len(previous)]
+            if rest := reviewed.text[len(previous):]:
+                parts.append(rest)
+            return reviewed
+    parts.append(text)
+    return None
+
+
+def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *,
+                     on_progress=None, check_active=None):
     deadline = time.monotonic() + timeout
 
     def check_deadline():
+        if check_active is not None:
+            check_active()
         if time.monotonic() >= deadline:
             raise PrivacyError("verification_timeout", "Обработка заняла слишком много времени. Разделите документ на части.")
 
+    check_deadline()
     text, keys = _PRIVATE_KEY.subn(MASK, text)
     text, fields = mask_explicit_fields(text)
     counts = Counter()
@@ -137,17 +153,24 @@ def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *, on
     engine = Anonymizer(policy)
     parts = []
     known_secrets = set()
+
+    def detect(text):
+        return independent_findings(text, policy)
+
+    def collect(result):
+        counts.update(result.stats())
+        known_secrets.update(_known_secrets(result))
+        notes.extend(n for n in result.warnings if n not in notes)
+
+    boundary_changed = False
     progress = processed = 0
     for section in sections(text, engine):
         check_deadline()
         result = verified(engine, section)
-        if parts and independent_check(parts[-1][-512:] + result.text[:512], engine.policy):
-            raise PrivacyError("verification_failed", "Проверка на границе фрагментов обнаружила остаточные данные.")
-        counts.update(result.stats())
-        known_secrets.update(r.original for r in result.replacements if r.category == "secret"
-                             and len(r.original.strip()) >= 4 and MASK not in r.original)
-        parts.append(result.text)
-        notes.extend(n for n in result.warnings if n not in notes)
+        collect(result)
+        if change := _append_checked(parts, result.text, detect):
+            collect(change)
+            boundary_changed = True
         if on_progress:
             processed += len(section)
             percent = 95 * processed // len(text)
@@ -158,27 +181,42 @@ def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *, on
     del text
     combined = "".join(parts)
     parts.clear()
-    combined, repeated = mask_known_values(combined, known_secrets)
-    if repeated:
-        counts["secret"] += repeated
-        previous = ""
-        for part in sections(combined, engine):
+    # Repeat masking and a renewed boundary check only run when the output was changed.
+    for _ in range(3):
+        combined, repeated = mask_known_values(combined, known_secrets)
+        if not repeated and not boundary_changed:
+            return combined, dict(counts), notes
+        if repeated:
+            counts["secret"] += repeated
+        boundary_changed = False
+        for part in sections(combined):
             check_deadline()
-            if independent_check(part, engine.policy) or (
-                previous and independent_check(previous + part[:512], engine.policy)
-            ):
-                raise PrivacyError("verification_failed", "Проверка полного документа обнаружила остаточные данные.")
-            previous = part[-512:]
-    check_deadline()
-    return combined, dict(counts), notes
+            reviewed = Result(part, [])
+            if reviewed.remove_residuals(detect):
+                collect(reviewed)
+                boundary_changed = True
+            if change := _append_checked(parts, reviewed.text, detect):
+                collect(change)
+                boundary_changed = True
+        combined = "".join(parts)
+        parts.clear()
+        if not boundary_changed:
+            check_deadline()
+            return combined, dict(counts), notes
+    return OMITTED, dict(counts), [*notes, OMISSION_WARNING] if OMISSION_WARNING not in notes else notes
 
 
-def redact_file(path, ext, *, on_extracted=None, on_progress=None):
+def redact_file(path, ext, *, on_extracted=None, on_progress=None, check_active=None, scratch_dir=None):
     from .files import BATCH_MAX_TEXT, extract_isolated
 
-    text, note, table_secrets = extract_isolated(path, ext, with_counts=True)
+    options = {"check_active": check_active} if check_active is not None else {}
+    if scratch_dir is not None:
+        options["scratch_dir"] = scratch_dir
+    text, note, table_secrets = extract_isolated(path, ext, with_counts=True, **options)
+    if check_active is not None:
+        check_active()
     if on_extracted:
         on_extracted()
     timeout = 3600 if len(text) > BATCH_MAX_TEXT else 1800
     return analyze_document(text, policy_for("faceless"), table_secrets, note, timeout,
-                            on_progress=on_progress)
+                            on_progress=on_progress, check_active=check_active)

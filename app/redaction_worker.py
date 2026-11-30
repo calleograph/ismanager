@@ -1,4 +1,5 @@
 """Run the private upload queue and folder redaction using the web image's local models."""
+from contextlib import closing
 import fcntl
 import logging
 import os
@@ -11,7 +12,8 @@ from . import asr_store, folder_watch, redaction_batch
 
 def main():
     data = Path(os.getenv("DATA_DIR", "/data"))
-    lock_path = data / "redaction-worker.lock"
+    temp_root = redaction_batch.temp_directory()
+    lock_path = temp_root / "redaction-worker.lock"
     if sys.argv[1:] == ["health"]:
         # The owning process holds the lock throughout long OCR and NLP jobs.
         with lock_path.open("rb") as lock:
@@ -26,18 +28,20 @@ def main():
     database = os.getenv("DATABASE") or data / "ismanager.sqlite3"
     secret = os.environ["SECRET_KEY"]
     interval = max(1, int(os.getenv("WATCH_POLL_SECONDS", folder_watch.INTERVAL)))
-    with lock_path.open("a+b") as lock, folder_watch.connect(database) as db:
+    with lock_path.open("a+b") as lock, folder_watch.connect(database) as db, closing(
+        redaction_batch.connect_temp(temp_root)
+    ) as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         asr_store.init_db(db)
-        redaction_batch.init_db(db)
         folder_watch.recover(db, data, kind="redaction")
-        redaction_batch.recover(db, data)
+        redaction_batch.recover(temporary, temp_root)
+        Thread(target=redaction_batch.expiration_loop, args=(temp_root,), daemon=True).start()
         scanner = Thread(target=folder_watch.scan_loop, args=(database, secret, interval),
                          kwargs={"kind": "redaction"}, daemon=True)
         scanner.start()
 
         def upload():
-            return redaction_batch.work(db, data)
+            return redaction_batch.work(temporary, temp_root)
 
         def folder():
             return folder_watch.work(db, data, None, secret, kind="redaction")

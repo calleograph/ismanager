@@ -42,6 +42,13 @@ def docker(*args, **options):
                           stdout=subprocess.PIPE, **options).stdout.strip()
 
 
+def volatile_volume(name):
+    docker("volume", "create", "--driver", "local", "--opt", "type=tmpfs", "--opt", "device=tmpfs",
+           "--opt", "o=size=512m,mode=0700,uid=10001,gid=10001,nosuid,nodev,noexec,noswap", name)
+    return ("-e", "REDACTION_TMP_DIR=/run/ismanager-redaction",
+            "-v", f"{name}:/run/ismanager-redaction")
+
+
 def published_port(container, internal=8443):
     return int(docker("port", container, f"{internal}/tcp").rsplit(":", 1)[1])
 
@@ -138,7 +145,7 @@ def check_modules(page, origin, label):
 
     page.goto(origin + "/redaction/")
     page.locator('#redaction-form [name="text"]').fill("Связь по почте test@example.org")
-    page.get_by_role("button", name="Обезличить и сохранить").click()
+    page.get_by_role("button", name="Обезличить", exact=True).click()
     result = page.locator("#redacted-text").input_value()
     assert result.strip() and "example.org" not in result
 
@@ -146,15 +153,17 @@ def check_modules(page, origin, label):
     page.locator('#redaction-form input[type="file"]').set_input_files(
         dict(name="excel-export.csv", mimeType="text/csv", buffer=EXCEL_CSV),
     )
-    page.get_by_role("button", name="Обезличить и сохранить").click()
-    expect(page.get_by_role("heading", name="Обезличивание файла №", level=1)).to_be_visible()
+    page.get_by_role("button", name="Обезличить", exact=True).click()
+    expect(page.get_by_role("heading", name="Обезличивание файла", exact=True, level=1)).to_be_visible()
     download = page.get_by_role("link", name="Скачать TXT")
     expect(download).to_be_visible(timeout=30000)
+    address = download.get_attribute("href")
     with page.expect_download() as received:
         download.click()
     result = Path(received.value.path()).read_text()
     assert "Решена" in result and "Проверено Ответ отправлен" in result
     assert "north fern sample phrase" not in result and "sep=" not in result
+    assert page.request.get(origin + address).status in (404, 410)
 
     page.goto(origin + "/threats/")
     page.get_by_role("button", name="Создать анкету").click()
@@ -192,6 +201,9 @@ def run(web_image, worker_image, nginx_image, model_volume=None):
         for volume in ((data,) if model_volume else (data, models)):
             docker("volume", "create", volume)
             remove("volume", "rm", volume)
+        volatile = prefix + "-redaction"
+        memory = volatile_volume(volatile)
+        remove("volume", "rm", volatile)
         tmp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
         configure_nginx(tmp)
         docker("run", "-d", "--name", proxy, "--network", prefix,
@@ -218,7 +230,7 @@ def run(web_image, worker_image, nginx_image, model_volume=None):
             authority = f"{HOST}:{proxy_port}" if mode == "proxy" else HOST
             docker("run", "-d", "--name", web, "--network", prefix, "--network-alias", "web",
                    "-p", "127.0.0.1::8443", "-v", f"{data}:/data", "-e", "SECRET_KEY",
-                   "-e", f"PUBLIC_HOST={authority}", *env, web_image, env=local_env)
+                   "-e", f"PUBLIC_HOST={authority}", *memory, *env, web_image, env=local_env)
             if not previous:
                 remove("rm", "-f", web)
             wait_healthy(web)
@@ -234,7 +246,7 @@ def run(web_image, worker_image, nginx_image, model_volume=None):
                        "-v", f"{models}:/models" + (":ro" if model_volume else ""), worker_image)
                 remove("rm", "-f", worker)
                 docker("run", "-d", "--name", redactor, "--network", prefix, "-v", f"{data}:/data",
-                       "-e", "SECRET_KEY", web_image, "python", "-m", "app.redaction_worker", env=local_env)
+                       "-e", "SECRET_KEY", *memory, web_image, "python", "-m", "app.redaction_worker", env=local_env)
                 remove("rm", "-f", redactor)
             if mode == "https":
                 assert certificate(port) == initial_cert

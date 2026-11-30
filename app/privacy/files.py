@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from collections import Counter
 from html.parser import HTMLParser
@@ -976,7 +977,8 @@ def _extract_with_count(ext, data, *, batch, inline=False):
         raise FileError("Файл повреждён, защищён или не соответствует выбранному формату.") from None
 
 
-def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, inline=False):
+def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, inline=False,
+                     check_active=None, scratch_dir=None):
     """Read a staged file. Optionally include the number of masks applied during table extraction."""
     if not isinstance(ext, str) or ext.lower().lstrip(".") not in SUPPORTED:
         raise FileError("Формат файла не поддерживается.")
@@ -989,7 +991,8 @@ def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, 
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
         os.close(fd)
         raise FileError(f"Требуется обычный непустой файл до {limit // 1024**2} МиБ.")
-    with os.fdopen(fd, "rb") as source, tempfile.TemporaryDirectory(prefix="ismanager-extract-") as staging:
+    scratch_dir = Path(path).parent if check_active and scratch_dir is None else scratch_dir
+    with os.fdopen(fd, "rb") as source, tempfile.TemporaryDirectory(prefix="ismanager-extract-", dir=scratch_dir) as staging:
         args = [sys.executable, "-m", "app.privacy.files", ext]
         if batch:
             args.append("--batch")
@@ -1006,10 +1009,19 @@ def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, 
             cwd=Path(__file__).resolve().parents[2],
             start_new_session=True,
         ) as proc:
+            deadline = time.monotonic() + (timeout if timeout is not None else (900 if batch else 63))
             try:
-                output, _ = proc.communicate(timeout=timeout if timeout is not None else (900 if batch else 63))
-            except subprocess.TimeoutExpired:
-                raise FileError("Файл превысил время обработки. Разделите материал на части.") from None
+                while True:
+                    if check_active:
+                        check_active()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise FileError("Файл превысил время обработки. Разделите материал на части.")
+                    try:
+                        output, _ = proc.communicate(timeout=min(2, remaining) if check_active else remaining)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             finally:
                 # A native helper may still be alive if the parser reached its CPU/memory ceiling.
                 try:

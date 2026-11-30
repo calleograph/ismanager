@@ -1,66 +1,48 @@
 {% extends "base.html" %}
-{% from "personal_history.html" import search, pages %}
 {% block title %}Обезличивание{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">{% endblock %}
 {% block content %}
-<header class="pageheading redact-heading" data-check-url="{{ url_for('.show',record_id=record.id) if record and not preview else url_for('.index') }}"><h1>Обезличивание</h1><nav class="actions" aria-label="Инструменты обезличивания">
-  {% if record %}<a href="#redaction-form">Новая обработка</a>{% endif %}
-  {% if not history or history.rows or history.query or history.page>1 %}<a href="{{ url_for('.index',_anchor='history') if not history else '#history' }}">История</a>{% endif %}
-</nav></header>
+<header class="pageheading redact-heading"><h1>Обезличивание</h1></header>
 {% if record %}
 <section class="panel redact-result">
-  <h2>{% if preview %}Предпросмотр{% else %}Результат № {{ record.id }}{% endif %}</h2>
-  {% if record.legacy_rules %}<p class="notice">Этот результат создан по прежним правилам и может содержать секреты. Для повторной проверки загрузите исходный документ.</p>{% endif %}
+  <h2>Обезличенный результат</h2>
   <p>{{ profiles[record.profile] }} · Замен выполнено {{ record.stats.values()|sum }}</p>
   {% for note in record.notes %}<p>{{ note }}</p>{% endfor %}
-  <label>Обработанный текст<textarea rows="8" id="redacted-text" readonly {% if preview %}form="save-preview" name="result"{% endif %}>{{ record.result }}</textarea></label>
-  <div class="actions">
-    {% if preview %}<form id="save-preview" method="post" enctype="multipart/form-data" action="{{ url_for('.save_preview') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="ticket" value="{{ ticket }}"><button>Сохранить результат</button></form>
-    {% else %}<form method="get" action="{{ url_for('.download',record_id=record.id) }}" class="actions">
-      <select name="format" aria-label="Формат файла">{% for fmt in ['txt','docx','xlsx','odt','ods'] %}<option value="{{ fmt }}">{{ fmt.upper() }}</option>{% endfor %}</select><button>Скачать</button>
-    </form>{% endif %}
-    <button type="button" class="secondary" data-copy="#redacted-text">Копировать</button>
-  </div>
-  {% if preview %}<p class="muted">Предпросмотр можно сохранить в историю в течение 30 минут.</p>{% endif %}
-  {% if original %}<details><summary>Сравнить с исходным текстом</summary><textarea aria-label="Исходный текст" rows="6" readonly>{{ original }}</textarea></details>{% endif %}
+  <p class="muted">Скопируйте или скачайте результат перед закрытием вкладки.</p>
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('.export_result') }}" data-redaction-export autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="ticket" value="{{ ticket }}">
+    <label>Обработанный текст<textarea rows="8" id="redacted-text" name="result" readonly>{{ record.result }}</textarea></label>
+    <div class="actions">
+      <select name="format" aria-label="Формат файла">{% for fmt in ['txt','docx','xlsx','odt','ods'] %}<option value="{{ fmt }}">{{ fmt.upper() }}</option>{% endfor %}</select>
+      <button type="submit">Скачать</button>
+      <button type="button" class="secondary" data-copy="#redacted-text">Копировать</button>
+    </div>
+  </form>
   {% if record.stats %}<details><summary>Категории замен</summary><ul>{% for key,count in record.stats.items() %}<li>{{ categories.get(key,key) }} · {{ count }}</li>{% endfor %}</ul></details>{% endif %}
-  {% if not preview %}<form method="post" action="{{ url_for('.delete', record_id=record.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" type="submit" data-confirm="Удалить этот результат из истории?">Удалить результат</button></form>{% endif %}
 </section>
 {% endif %}
-<form data-warn-unsaved method="post" enctype="multipart/form-data" class="panel redact-workspace" id="redaction-form" data-hints='{{ hints|tojson }}' data-text-limit="{{ text_limit }}" action="{{ url_for('.index') }}" data-batch-create="{{ url_for('.create_batch') }}" data-formats="{{ formats|join(',') }}" data-limit="{{ file_limit }}" data-inline-limit="{{ inline_file_bytes }}" data-table-formats="{{ table_formats|join(',') }}">
+<form data-warn-unsaved method="post" enctype="multipart/form-data" class="panel redact-workspace" id="redaction-form" autocomplete="off" data-hints='{{ hints|tojson }}' data-text-limit="{{ text_limit }}" action="{{ url_for('.index') }}" data-batch-create="{{ url_for('.create_batch') }}" data-formats="{{ formats|join(',') }}" data-limit="{{ file_limit }}" data-inline-limit="{{ inline_file_bytes }}" data-table-formats="{{ table_formats|join(',') }}">
   <input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <div class="redact-inputs"><div>
-  <label>Исходный текст<textarea name="text" aria-describedby="redaction-error"{% if error_field=="text" %} aria-invalid="true" autofocus{% endif %} rows="4" placeholder="Вставьте текст для обработки">{{ request.form.get('text','') if error else '' }}</textarea></label>
+  <label>Исходный текст<textarea name="text" aria-describedby="redaction-error"{% if error_field=="text" %} aria-invalid="true" autofocus{% endif %} rows="4" placeholder="Вставьте текст для обработки"></textarea></label>
   </div><div>
   <label>Файлы для обезличивания<input type="file" name="file" multiple aria-describedby="redaction-file-hint redaction-error"{% if error_field=="file" %} aria-invalid="true" autofocus{% endif %} accept=".{{ formats|join(',.') }}"></label>
-  <p class="muted" id="redaction-file-hint">До {{ file_limit//1048576 }} МиБ на файл. Таблицы и файлы больше {{ inline_file_bytes//1048576 }} МиБ обрабатываются в фоне по полному профилю.</p>
+  <p class="muted" id="redaction-file-hint">До {{ file_limit//1048576 }} МиБ на файл. Большие файлы обрабатываются в фоне. Оставьте вкладку открытой до скачивания.</p>
   <details><summary>Поддерживаемые форматы</summary><p>{{ formats|join(', ')|upper }}. Для сканов используется распознавание текста (OCR).</p></details>
   </div></div>
-  <details class="redact-settings"{% if error_field in ('groups','profile','glossary') or error and request.form.get('glossary') %} open{% endif %}><summary>Настройки обработки</summary>
+  <details class="redact-settings"{% if error_field in ('groups','profile','glossary') %} open{% endif %}><summary>Настройки обработки</summary>
     <label>Профиль<select name="profile"{% if error_field=="profile" %} aria-describedby="redaction-error" aria-invalid="true" autofocus{% endif %}>{% for value,title in profiles.items() %}<option value="{{ value }}"{% if error and request.form.get('profile')==value %} selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
     <fieldset><legend>Категории данных</legend><input type="hidden" name="groups_shown" value="1">
       {% for key,group in groups.items() %}<label class="field"><input type="checkbox" name="groups" value="{{ key }}"{% if error_field=="groups" and loop.first %} aria-describedby="redaction-error" aria-invalid="true" autofocus{% endif %}{% if not error or not request.form.get('groups_shown') or key in request.form.getlist('groups') %} checked{% endif %}> {{ group[0] }}</label>{% endfor %}
     </fieldset>
     <p>Пароли и ключи скрываются при любом выборе.</p>
-    <label>Дополнительные слова для замены, по одному на строку<textarea name="glossary"{% if error_field=="glossary" %} aria-describedby="redaction-error" aria-invalid="true" autofocus{% endif %} rows="2" maxlength="4656">{{ request.form.get('glossary','') if error else '' }}</textarea></label>
+    <label>Дополнительные слова для замены, по одному на строку<textarea name="glossary"{% if error_field=="glossary" %} aria-describedby="redaction-error" aria-invalid="true" autofocus{% endif %} rows="2" maxlength="4656"></textarea></label>
   </details>
   <p class="notice error" role="alert" id="redaction-error">{{ error }}</p>
   <p role="status" id="redaction-status"></p><a hidden id="batch-upload-link">Открыть пакет</a>
-  <div class="actions"><button type="submit">Обезличить и сохранить</button><button class="secondary" type="submit" name="preview" value="1">Предпросмотр без сохранения</button>
-  {% if g.user.admin %}<a href="{{ url_for('admin.watch_edit',kind='redaction') }}">Настроить правило для папок</a>{% endif %}</div>
+  <div class="actions"><button type="submit">Обезличить</button>
+  {% if g.user and g.user.admin %}<a href="{{ url_for('admin.watch_edit',kind='redaction') }}">Настроить правило для папок</a>{% endif %}</div>
 </form>
-{% if history and (history.rows or history.query or history.page>1 or history.legacy) %}<section class="panel" id="history"><h2 id="redaction-history">История обработки</h2>
-  {{ search(history, 'redaction.index', 'Номер или дата (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД)', history_query) }}
-  {% if history.rows %}<ul class="redact-materials">{% for row in history.rows %}<li>
-    {% if history.legacy or row.kind in ('batch', 'file') %}<a href="{{ url_for('.batch',batch_id=row.id) }}">{{ 'Файл №' if row.kind == 'file' or row.single_file else 'Пакет №' }} {{ row.id }}</a>
-    {% else %}<a href="{{ url_for('.show',record_id=row.id) }}">Результат № {{ row.id }} · {{ profiles[row.profile] }}</a>{% endif %}
-    <time>{{ row.created }} UTC</time></li>{% endfor %}</ul>
-  {% elif history.query %}<p>По этому номеру или дате материалов не найдено.</p>
-  {% elif history.page>1 or history.legacy %}<p>На этой странице материалов нет.</p>
-  {% else %}<p class="muted">Здесь появятся сохранённые результаты и пакеты файлов.</p>{% endif %}
-  {% if history.legacy %}<nav class="row" aria-label="История пакетов"><a href="{{ url_for('.index',_anchor='history') }}">Все материалы</a>
-    {% if history.more %}<a href="{{ url_for('.index',before_batch=history.rows[-1].id,_anchor='history') }}">Предыдущие пакеты</a>{% endif %}</nav>
-  {% else %}{{ pages(history, 'redaction.index') }}{% endif %}
-</section>{% endif %}
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static',filename='redaction.js') }}" defer></script><script src="{{ url_for('static',filename='redaction_batch.js') }}" defer></script>{% endblock %}

@@ -5,10 +5,11 @@ import shutil
 import tempfile
 import time
 import unittest
+from html import unescape
 from pathlib import Path
 from unittest.mock import patch
 
-from app import create_app, passwords
+from app import create_app, passwords, redaction_batch
 from app.auth import digest
 from app.db import get_db
 from app.privacy import names
@@ -56,7 +57,8 @@ class TextTests(unittest.TestCase):
         self.assertEqual(len(rules()), 240)
         from openpyxl import load_workbook
         for ext in ("docx", "odt", "xlsx", "ods"):
-            blob = export(ext, "=A1\tИмя\nстрока")
+            with patch("openpyxl.worksheet._writer.create_temporary_file", side_effect=AssertionError("Пишет на диск")):
+                blob = export(ext, "=A1\tИмя\nстрока")
             text, _ = extract(ext, blob)
             self.assertIn("=A1", text)
             self.assertIn("строка", text)
@@ -159,12 +161,12 @@ class RouteTests(unittest.TestCase):
             return [(io.BytesIO(b"first file"), "private-first.txt"),
                     (io.BytesIO(b"second file"), "private-second.txt")]
 
-        for fields in ({}, {"file": files(), "text": "Typed content"}, {"file": files(), "preview": "1"}):
+        for fields in ({}, {"file": files(), "text": "Typed content"}):
             response = self.post("/redaction/", nonce=secrets.token_hex(16), **fields)
             self.assertEqual(response.status_code, 422)
             self.assertIn('id="redaction-error"', response.get_data(as_text=True))
         with self.app.app_context():
-            self.assertEqual(get_db().execute("SELECT count(*) FROM redaction_batches").fetchone()[0], 0)
+            self.assertEqual(redaction_batch.get_temp_db().execute("SELECT count(*) FROM redaction_batches").fetchone()[0], 0)
 
         nonce = secrets.token_hex(16)
         for _ in range(2):
@@ -175,9 +177,9 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("private-first", batch)
         self.assertNotIn("private-second", batch)
         with self.app.app_context():
-            db = get_db()
+            db = redaction_batch.get_temp_db()
             self.assertEqual(db.execute("SELECT count(*) FROM redaction_batches").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT count(*) FROM redactions").fetchone()[0], 0)
+            self.assertIsNone(get_db().execute("SELECT 1 FROM sqlite_schema WHERE name='redactions'").fetchone())
         self.login("two")
         self.assertEqual(self.client.get(result.location).status_code, 404)
 
@@ -186,90 +188,56 @@ class RouteTests(unittest.TestCase):
         payload = ("synthetic line\n" * 4500 + "Mailbox: redaction@example.org").encode()
         response = self.post("/redaction/", file=(io.BytesIO(payload), "long.txt"))
         self.assertEqual(response.status_code, 200)
-        with self.app.app_context():
-            db = get_db()
-            row = db.execute("SELECT result FROM redactions").fetchone()
-            self.assertIsNotNone(row)
-            self.assertGreater(len(row["result"]), 60000)
-            self.assertNotIn("redaction@example.org", row["result"])
-            self.assertEqual(db.execute("SELECT count(*) FROM redaction_batches").fetchone()[0], 0)
+        result = self.result_text(response)
+        self.assertGreater(len(result), 60000)
+        self.assertNotIn("redaction@example.org", result)
+        self.assertNotIn("synthetic line", self.client.get("/redaction/").get_data(as_text=True))
 
-    def test_verified_preview_binds_owner_content_version_and_replays_once(self):
+    def result_text(self, response):
+        return unescape(re.search(r'id="redacted-text"[^>]*>(.*?)</textarea>', response.get_data(as_text=True), re.S)[1])
+
+    def test_verified_export_binds_session_content_and_version(self):
         from app.privacy.engine import Result
 
         text = "Проверенный результат.\nВторая строка."
         with patch("app.redaction.analyze", return_value=Result(text, [])):
-            preview = self.post("/redaction/", text="Исходный пример", preview="1")
-        ticket = re.search(r'name="ticket" value="([^"]+)"', preview.get_data(as_text=True))[1]
-        save = "/redaction/preview/save"
-        with self.app.app_context():
-            self.assertEqual(get_db().execute("SELECT count(*) FROM redactions").fetchone()[0], 0)
-        self.assertEqual(self.post(save, ticket=ticket, result="Другое значение").status_code, 422)
-        self.assertEqual(self.post(save, ticket=ticket + "x", result=text).status_code, 422)
+            result = self.post("/redaction/", text="Исходный пример")
+        body = result.get_data(as_text=True)
+        ticket = re.search(r'name="ticket" value="([^"]+)"', body)[1]
+        self.assertNotIn("Исходный пример", body)
+        download = "/redaction/export"
+        self.assertEqual(self.post(download, ticket=ticket, result="Другое значение").status_code, 422)
+        self.assertEqual(self.post(download, ticket=ticket + "x", result=text).status_code, 422)
         with patch.dict(self.app.config, VERSION="different"):
-            self.assertEqual(self.post(save, ticket=ticket, result=text).status_code, 422)
-        with patch("itsdangerous.timed.TimestampSigner.get_timestamp", return_value=int(time.time()) + 1801):
-            self.assertEqual(self.post(save, ticket=ticket, result=text).status_code, 422)
-        self.login("two")
-        self.assertEqual(self.post(save, ticket=ticket, result=text).status_code, 404)
-        self.login("one")
+            self.assertEqual(self.post(download, ticket=ticket, result=text).status_code, 422)
         with patch("app.redaction.analyze", side_effect=AssertionError("Проверка уже прошла")):
-            first = self.post(save, ticket=ticket, result=text.replace("\n", "\r\n"))
-            repeated = self.post(save, ticket=ticket, result=text)
-        self.assertEqual(first.status_code, 302)
-        self.assertEqual(first.location, repeated.location)
-        with self.app.app_context():
-            self.assertEqual([r[0] for r in get_db().execute("SELECT result FROM redactions")], [text])
-
-    def test_history_uses_owned_metadata_and_loads_only_on_index(self):
-        with self.app.app_context(), get_db() as db:
-            a, b = [r[0] for r in db.execute("SELECT id FROM users WHERE identity IN ('one','two') ORDER BY identity")]
-            insert = "INSERT INTO redactions(user_id,profile,created,result,stats,notes) VALUES(?,'faceless',?,'Synthetic body','{}','[]')"
-            db.execute(insert, (b, "2001-04-18 12:00:00"))
-            for n in range(70):
-                date = "2001-04-17 12:00:00" if n == 0 else "2031-05-20 12:00:00"
-                db.execute(insert, (a, date))
-                db.execute("INSERT INTO redaction_batches(owner,nonce,created) VALUES(?,?,?)", (a, str(n), date))
-
-        def rows(url):
-            return re.findall(r'<li>\s*<a href="(/redaction/(?:batches/)?\d+)"', self.client.get(url).get_data(as_text=True))
-
-        first = rows("/redaction/")
-        second = rows("/redaction/?page=2")
-        self.assertEqual((len(first), len(second), len(set(first) & set(second))), (50, 50, 0))
-        self.assertEqual(set(rows("/redaction/?q=17.04.2001")), {"/redaction/2", "/redaction/batches/1"})
-        self.assertEqual(rows("/redaction/?q=2001-04-18"), [])
-        self.assertEqual(rows("/redaction/?q=1"), ["/redaction/batches/1"])
-        self.assertEqual(rows("/redaction/?q=Synthetic"), [])
-        self.assertEqual(rows("/redaction/?before_batch=3"), ["/redaction/batches/2", "/redaction/batches/1"])
-        with patch("app.redaction.materials", side_effect=AssertionError("Список запрошен вне индекса")):
-            self.assertEqual(self.client.get("/redaction/2").status_code, 200)
-            self.assertEqual(self.post("/redaction/", text="").status_code, 422)
+            first = self.post(download, ticket=ticket, result=text.replace("\n", "\r\n"))
+            repeated = self.post(download, ticket=ticket, result=text)
+        self.assertEqual(first.get_data(as_text=True), text)
+        self.assertEqual(repeated.get_data(as_text=True), text)
+        self.assertIn("attachment;", first.headers["Content-Disposition"])
+        self.assertIn("no-store", first.headers["Cache-Control"])
+        self.assertNotIn(text, self.client.get("/redaction/").get_data(as_text=True))
         self.login("two")
-        self.assertEqual(self.client.get("/redaction/2").status_code, 404)
+        self.assertEqual(self.post(download, ticket=ticket, result=text).status_code, 404)
+
+    def test_legacy_redaction_history_and_routes_are_unavailable(self):
+        for url in ("/redaction/1", "/redaction/1/download", "/redaction/1/download?format=docx"):
+            self.assertEqual(self.client.get(url).status_code, 404)
+        for url in ("/redaction/1/delete", "/redaction/preview/save"):
+            self.assertEqual(self.post(url).status_code, 404)
+        self.assertNotIn("История обработки", self.client.get("/redaction/").get_data(as_text=True))
 
     @unittest.skipUnless((names.NLP_DIR / names.NER_FILE).exists(), "Install NLP models as documented")
-    def test_owner_result_and_preview(self):
+    def test_inline_text_and_files_mask_without_rendering_original(self):
         data = "Mailbox: test@example.org\nПароль: KeepPrivate123!"
-        page = self.post("/redaction/",text=data,profile="faceless",preview="1")
-        self.assertEqual(page.status_code,200)
-        with self.app.app_context():
-            self.assertEqual(get_db().execute("SELECT count(*) FROM redactions").fetchone()[0],0)
-        nonce = secrets.token_hex(16)
-        page = self.post("/redaction/",file=(io.BytesIO(data.encode()),"notes.txt"), nonce=nonce)
-        self.assertEqual(page.status_code,200)
-        self.assertEqual(self.post("/redaction/",text=data,nonce=nonce).status_code,302)
-        with self.app.app_context():
-            self.assertEqual(get_db().execute("SELECT count(*) FROM redactions").fetchone()[0],1)
-        path = "/redaction/1"
-        for body in (self.client.get(path).get_data(as_text=True),self.client.get(path+"/download").get_data(as_text=True)):
-            self.assertNotIn("test@example.org",body)
-            self.assertNotIn("KeepPrivate",body)
-        self.assertEqual(self.client.get(path+"/download?format=docx").status_code,200)
-        self.login("two")
-        for action in [path,path+"/download",path+"/download?format=ods"]:
-            self.assertEqual(self.client.get(action).status_code,404)
-        self.assertEqual(self.post(path+"/delete").status_code,404)
-        self.login("one")
-        self.assertEqual(self.post(path+"/delete").status_code,302)
-        self.assertEqual(self.client.get(path).status_code,404)
+        for fields in ({"text": data}, {"file": (io.BytesIO(data.encode()), "notes.txt")}):
+            result = self.post("/redaction/", **fields)
+            self.assertEqual(result.status_code, 200)
+            body = result.get_data(as_text=True)
+            self.assertNotIn("test@example.org", body)
+            self.assertNotIn("KeepPrivate", body)
+            ticket = re.search(r'name="ticket" value="([^"]+)"', body)[1]
+            export_response = self.post("/redaction/export", ticket=ticket, result=self.result_text(result), format="docx")
+            self.assertEqual(export_response.status_code, 200)
+            self.assertEqual(export_response.data[:2], b"PK")

@@ -5,10 +5,12 @@ import secrets
 import tempfile
 import threading
 
+from unittest.mock import patch
+
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
-from app import create_app, meeting_store
+from app import create_app, meeting_store, redaction_batch
 from app.db import get_db
 
 
@@ -40,15 +42,6 @@ def first_screen(page, origin, actions):
             }"""), (width, height, path)
 
 
-def resume_from_cache(page):
-    # Explicit lifecycle events also cover browsers that evict no-store responses.
-    page.evaluate("""() => {
-        dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}));
-        if (!document.querySelector('.shell').inert) throw Error('Restored material was visible');
-        dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}));
-    }""")
-
-
 def check_redaction_upload(browser, origin):
     for javascript in (True, False):
         with browser.new_context(java_script_enabled=javascript) as context:
@@ -57,7 +50,7 @@ def check_redaction_upload(browser, origin):
             form = page.locator("#redaction-form")
             files = form.locator('input[type="file"][name="file"][multiple]')
             expect(page.locator('input[type="file"]')).to_have_count(1)
-            submit = form.get_by_role("button", name="Обезличить и сохранить")
+            submit = form.get_by_role("button", name="Обезличить")
             submit.click()
             expect(form.locator("#redaction-error")).to_contain_text("Исходный текст")
             expect(page.locator('main a[href*="/redaction/batches/"]')).to_have_count(0)
@@ -73,29 +66,27 @@ def check_redaction_upload(browser, origin):
 
                 page.route(origin + "/redaction/", reject_with_proxy_message, times=1)
                 submit.click()
-                expect(form.locator("#redaction-error")).to_contain_text("Сервер не подтвердил загрузку")
+                expect(form.locator("#redaction-error")).to_contain_text("Сервер не подтвердил обработку")
                 expect(page.get_by_role("heading", name="Обезличивание")).to_be_visible()
                 assert rejected == [form.locator('[name="csrf_token"]').input_value()]
                 assert files.evaluate("field => field.files.length") == 1
-            form.get_by_role("button", name="Предпросмотр без сохранения").click()
-            expect(page.get_by_role("heading", name="Предпросмотр")).to_be_visible(timeout=15000)
-            expect(page.locator("#redacted-text")).to_have_value("first sample")
-            page.goto(origin + "/redaction/")
-            files.set_input_files(first)
             submit.click()
+            expect(page.get_by_role("heading", name="Обезличенный результат")).to_be_visible(timeout=15000)
             expect(page.locator("#redacted-text")).to_have_value("first sample", timeout=15000)
+            with page.expect_download() as download:
+                page.get_by_role("button", name="Скачать", exact=True).click()
+            assert download.value.path().read_text() == "first sample"
             if javascript:
-                result = page.locator(".redact-result h2")
-                first_result = result.text_content()
                 files.set_input_files(second)
                 submit.click()
                 expect(page.locator("#redacted-text")).to_have_value("second sample")
-                assert result.text_content() != first_result
-                expect(page.locator("#history .redact-materials a")).to_have_count(2)
+                expect(page.locator(".redact-result")).to_have_count(1)
+                page.evaluate("dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))")
+                expect(page.locator("#redacted-text")).to_have_count(0)
             page.goto(origin + "/redaction/")
+            expect(page.locator("#redacted-text")).to_have_count(0)
             files.set_input_files([first, second])
             if javascript:
-                expect(form.get_by_role("button", name="Предпросмотр без сохранения")).to_be_hidden()
                 attempts = []
 
                 def fail_second_upload(route):
@@ -110,11 +101,11 @@ def check_redaction_upload(browser, origin):
                 expect(form.locator("#redaction-error")).to_contain_text("Проверьте соединение")
                 assert files.evaluate("field => field.files.length") == 2
             submit.click()
-            expect(page.get_by_role("heading", name="Пакет №", level=1)).to_be_visible()
+            expect(page.get_by_role("heading", name="Обезличивание файлов", level=1, exact=True)).to_be_visible()
             results = page.locator("#batch-results")
             expect(results).to_contain_text("Всего 2")
             if javascript:
-                expect(results.locator("[data-local-name]").first).to_contain_text("first.txt")
+                expect(results).not_to_contain_text("first.txt")
                 assert attempts == [first["buffer"], second["buffer"], second["buffer"]]
             else:
                 expect(results).not_to_contain_text("first.txt")
@@ -126,17 +117,24 @@ def check_redaction_upload(browser, origin):
                 page.get_by_role("button", name="Добавить в пакет").click()
                 expect(results).to_contain_text("Всего 4")
 
+            batch_url = page.url
             page.goto(origin + "/redaction/")
+            assert batch_url.removeprefix(origin) not in page.content()
+            if javascript:
+                assert context.request.get(batch_url).status == 404
             files.set_input_files(dict(name="one.csv", mimeType="text/csv", buffer=b"title;value\none;example"))
             submit.click()
-            expect(page.get_by_role("heading", name="Обезличивание файла №", level=1)).to_be_visible()
+            expect(page.get_by_role("heading", name="Обезличивание файла", level=1, exact=True)).to_be_visible()
             expect(page.locator("#batch-results")).to_contain_text("В очереди")
             expect(page.get_by_text("Добавить файлы", exact=True)).to_be_hidden()
-            page.goto(origin + "/redaction/")
-            expect(page.get_by_role("link", name="Файл №")).to_be_visible()
+            batch_url = page.url
+            page.get_by_role("button", name="Завершить и удалить данные").click()
+            page.wait_for_url(origin + "/redaction/")
+            assert context.request.get(batch_url).status == 404
+            expect(page.locator('a[href*="/redaction/batches/"]')).to_have_count(0)
 
 
-def check_results(app, page, origin, batch, record):
+def check_results(app, page, origin):
     navigations = []
     page.goto(origin + "/transcription/example")
     page.on("framenavigated", lambda frame: navigations.append(frame.url))
@@ -173,45 +171,33 @@ def check_results(app, page, origin, batch, record):
     assert not navigations
     page.get_by_role("button", name="Сохранить правки").click()
 
-    page.goto(f"{origin}/redaction/batches/{batch}")
+    page.goto(origin + "/redaction/")
+    page.locator('#redaction-form input[type=file]').set_input_files([
+        dict(name="sample.txt", mimeType="text/plain", buffer=b"Test"),
+        dict(name="other.txt", mimeType="text/plain", buffer=b"Second test"),
+    ])
+    page.get_by_role("button", name="Обезличить", exact=True).click()
+    expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
+    batch_url = page.url
     navigations.clear()
-    form = page.locator("#batch-upload")
-    form.locator("input[type=file]").set_input_files(dict(name="sample.txt", mimeType="text/plain", buffer=b"Test"))
-    form.get_by_role("button", name="Добавить в пакет").click()
-    expect(page.locator("#batch-results")).to_contain_text("Всего 1")
-    with app.app_context():
-        db = get_db()
-        db.execute("UPDATE redaction_batch_files SET state='done',result='sample' WHERE batch_id=?", (batch,))
-        db.commit()
-    field = form.locator("input[type=file]")
+    page.get_by_text("Добавить файлы", exact=True).click()
+    field = page.locator('#batch-upload input[type=file]')
     field.focus()
-    expect(page.get_by_role("link", name="Скачать готовые TXT в ZIP")).to_be_visible(timeout=12000)
+    with app.app_context(), patch.object(redaction_batch, "redact_file", return_value=("sample", {}, [])):
+        while redaction_batch.work(redaction_batch.get_temp_db(), redaction_batch.temp_directory()):
+            pass
+    link = page.get_by_role("link", name="Скачать готовые TXT в ZIP")
+    expect(link).to_be_visible(timeout=12000)
     expect(field).to_be_focused()
     assert not navigations
-
-    page.goto(origin + "/redaction/")
-    source = page.get_by_label("Исходный текст")
-    source.fill("Ввод учебного оператора")
-    navigations.clear()
-    resume_from_cache(page)
-    expect(source).to_be_visible()
-    expect(source).to_have_value("Ввод учебного оператора")
-    expect(source).to_be_focused()
-    assert not navigations
-    page.once("dialog", lambda dialog: dialog.accept())
-    page.goto(f"{origin}/redaction/{record}")
-    with app.app_context():
-        db = get_db()
-        db.execute("DELETE FROM redactions WHERE id=?", (record,))
-        db.commit()
-    resume_from_cache(page)
-    expect(page.get_by_text("Ошибка 404")).to_be_visible()
-    # Complete same-session requests before replacing the visitor's cookie jar.
-    page.goto(f"{origin}/redaction/batches/{batch}", wait_until="networkidle")
-    page.context.clear_cookies()
-    assert not page.context.cookies(origin)
-    resume_from_cache(page)
-    expect(page.get_by_text("Ошибка 404")).to_be_visible()
+    with page.expect_download() as saved:
+        link.click()
+    assert saved.value.path().read_bytes()[:2] == b"PK"
+    expect(link).to_have_count(0, timeout=10000)
+    page.close()
+    observer = page.context.new_page()
+    assert observer.goto(batch_url).status == 404
+    observer.close()
 
 
 def run(directory):
@@ -224,9 +210,6 @@ def run(directory):
         db.executemany("INSERT INTO watch_resources(name,kind,path) VALUES(?,'local',?)",
                        ((f"Учебная папка {n}", str(n)) for n in range(80)))
         db.execute("INSERT INTO transcripts(id,owner,filename,status) VALUES('example',?,'Учебная запись','running')", (owner,))
-        batch = db.execute("INSERT INTO redaction_batches(owner,nonce) VALUES(?,'example')", (owner,)).lastrowid
-        record = db.execute("""INSERT INTO redactions(user_id,profile,result,stats,notes)
-                               VALUES(?,'faceless','Учебная выдача','{}','[]')""", (owner,)).lastrowid
         db.commit()
     server = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -236,13 +219,14 @@ def run(directory):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or None)
             check_redaction_upload(browser, origin)
-            page = browser.new_page()
+            context = browser.new_context()
+            page = context.new_page()
             first_screen(page, origin, PUBLIC_ACTIONS)
             page.get_by_label("Имя пользователя").fill("admin")
             page.get_by_label("Пароль", exact=True).fill(password)
             page.get_by_role("button", name="Войти").click()
             first_screen(page, origin, ADMIN_ACTIONS)
-            check_results(app, page, origin, batch, record)
+            check_results(app, page, origin)
             browser.close()
     finally:
         server.shutdown()
@@ -252,4 +236,4 @@ def run(directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(directory)
-    print("45 first-screen actions, single and batch upload with and without JavaScript, stationary results and access checks passed.")
+    print("45 first-screen actions, single and batch upload with and without JavaScript, stationary results, one-time downloads and session cleanup passed.")
