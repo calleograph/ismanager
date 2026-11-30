@@ -32,6 +32,8 @@ class Gateway(BaseHTTPRequestHandler):
         assert request["model"] == "synthetic-protocol"
         if "record" in prompt:
             result = {"issues": []}
+        elif "topics" in prompt and "items" in prompt:
+            result = {"summary": "В записи зачитан тестовый текст."}
         else:
             assert prompt["sources"]
             result = {
