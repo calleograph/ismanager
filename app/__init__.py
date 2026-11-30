@@ -25,7 +25,7 @@ def create_app(config=None):
     from pathlib import Path
 
     from flask import Flask, abort, g, redirect, render_template, request, session, url_for
-    from werkzeug.exceptions import HTTPException
+    from werkzeug.exceptions import ClientDisconnected, HTTPException
 
     from . import admin, auth, db, network, passwords, redaction, redaction_batch, threats, transcription
 
@@ -87,6 +87,8 @@ def create_app(config=None):
 
     app.jinja_env.globals["csrf_token"] = csrf_token
 
+    redaction_uploads = {"redaction.index", "redaction.create_batch", "redaction.upload_file"}
+
     @app.before_request
     def authorize():
         if request.endpoint == "passwords.generate":
@@ -122,7 +124,12 @@ def create_app(config=None):
             if not session.get("csrf") or not hmac.compare_digest(
                 session["csrf"].encode(), supplied.encode()
             ):
-                abort(400, description="Форма устарела. Обновите страницу и повторите отправку. Если вы прикрепляли файл, выберите его снова.")
+                hint = "Форма устарела. Обновите страницу и повторите отправку. Если вы прикрепляли файл, выберите его снова."
+                if request.endpoint in redaction_uploads:
+                    hint = ("Не удалось подтвердить сеанс загрузки. Откройте форму обезличивания заново или обновите "
+                            "страницу пакета, затем выберите файлы ещё раз. Если ошибка повторится, сообщите "
+                            "администратору время попытки.")
+                abort(400, description=hint)
         if public and g.user is None:
             g.user = auth.browser_workspace(create=request.method == "POST" and request.blueprint != "passwords")
 
@@ -164,7 +171,10 @@ def create_app(config=None):
     @app.errorhandler(HTTPException)
     def error(exc):
         title, hint = HTTP_ERRORS.get(exc.code, ("Не удалось выполнить запрос", "Откройте свой раздел и повторите действие."))
-        if exc.description != type(exc).description:
+        if isinstance(exc, ClientDisconnected) and request.endpoint in redaction_uploads:
+            title = "Получена только часть запроса"
+            hint = "Проверьте соединение. Затем откройте историю и повторите отправку файлов, которые в ней не появились."
+        elif exc.description != type(exc).description:
             hint = exc.description
         elif exc.code == 413:
             hint = {
@@ -181,6 +191,7 @@ def create_app(config=None):
         if request.accept_mimetypes.best == "application/json":
             response.set_data(app.json.dumps({"error": hint}))
             response.mimetype = "application/json"
+            response.headers["X-IS-Error"] = "request"
         else:
             response.set_data(render_template("error.html", error=exc, title=title, detail=hint))
         if exc.code == 503:

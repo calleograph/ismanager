@@ -24,13 +24,18 @@
   async function post(url, options) {
     let response, result;
     try {
-      response = await fetch(url, {method: 'POST', credentials: 'same-origin', cache: 'no-store', ...options,
+      response = await fetch(url, {method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...options,
         headers: {...options.headers, Accept: 'application/json'}});
       if (response.headers.get('content-type')?.includes('application/json')) result = await response.json();
     } catch {
       throw new Error('Ответ сервера не получен. Проверьте соединение и повторите действие в этой вкладке.');
     }
-    if (!response.ok || !result) throw new Error(result?.error || 'Сервер не подтвердил действие. Откройте пакет из истории и проверьте его состояние.');
+    if (!response.ok || !result) {
+      const hint = response.status === 413
+        ? 'Прокси не принял файл такого размера. Добавьте файл меньшего размера или попросите администратора проверить ограничение загрузки.'
+        : 'Сервер не подтвердил действие. Проверьте историю и откройте форму заново. Если ошибка повторится, сообщите администратору время попытки.';
+      throw new Error((response.headers.get('X-IS-Error') === 'request' && result?.error) || hint);
+    }
     return result;
   }
 
@@ -91,7 +96,7 @@
     try {
       if (!address) {
         const body = new URLSearchParams({nonce: form.elements.nonce.value, csrf_token: csrf});
-        address = await post(form.dataset.batchCreate, {body});
+        address = await post(form.dataset.batchCreate, {body, headers: {'X-CSRF-Token': csrf}});
         link.href = address.url;
         link.hidden = false;
       }

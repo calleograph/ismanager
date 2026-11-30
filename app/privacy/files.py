@@ -14,7 +14,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from html.parser import HTMLParser
+from itertools import islice
 from pathlib import Path
 
 from defusedxml import ElementTree as ET
@@ -92,7 +94,7 @@ def safe_text(text):
     return text
 
 
-def decode_text(data):
+def decode_text(data, *, csv_export=False):
     for bom, codec in (
         (codecs.BOM_UTF32_LE, "utf-32"),
         (codecs.BOM_UTF32_BE, "utf-32"),
@@ -101,8 +103,12 @@ def decode_text(data):
     ):
         if data.startswith(bom):
             return safe_text(data.decode(codec))
-    # Exports from Windows can be UTF-16 without a byte-order mark.
     sample = data[:4096]
+    # Some spreadsheet exports omit the byte-order mark.
+    if csv_export and len(data) % 4 == 0 and b"\0\0" in sample:
+        for top, high, encoding in ((3, 2, "utf-32-le"), (0, 1, "utf-32-be")):
+            if not any(sample[top::4]) and max(sample[high::4]) <= 16:
+                return safe_text(data.decode(encoding))
     if (b"\x00" in sample or b"\x04" in sample) and len(data) % 2 == 0 and len(sample) >= 4:
         for parity, encoding in ((1, "utf-16-le"), (0, "utf-16-be")):
             half = sample[parity::2]
@@ -113,10 +119,13 @@ def decode_text(data):
     except UnicodeDecodeError:
         from chardet import detect
 
+        encodings = ["windows-1251", "ibm866", "koi8-r", "windows-1252"]
+        if csv_export:
+            encodings.extend(("iso-8859-5", "mac-cyrillic"))
         enc = (
             detect(
                 data[:65536],
-                include_encodings=["windows-1251", "ibm866", "koi8-r", "windows-1252"],
+                include_encodings=encodings,
                 no_match_encoding="windows-1251",
             )["encoding"]
             or "windows-1251"
@@ -194,25 +203,65 @@ class Table:
             self.out.append("\t".join(fields).rstrip("\t"))
 
 
+CSV_SEPARATORS = ",;\t|^"
+CSV_HINT = re.compile(r'(?i)(?: *[\r\n])* *("?)sep *= *([,;\t|^:])\1 *(?:\r\n|[\r\n]|\Z)')
+
+
+def csv_rows(text, delimiter):
+    boundary = re.escape(delimiter) + r"\r\n"
+    padded_open = ' "' in text and re.search(rf'(?:^|[{boundary}]) +"', text)
+    padded_close = '" ' in text and re.search(rf'" +(?:[{boundary}]|\Z)', text)
+    if padded_open or padded_close:
+        # Match whole quoted cells first so embedded multiline padding stays untouched. Leave bad quotes for csv.reader.
+        fields = rf'(^|[{boundary}])(?: *("(?:[^"]++|"")*+") *(?=[{boundary}]|\Z)| +(?="))'
+        text = re.sub(fields, lambda match: match[1] + (match[2] or ""), text)
+    return csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+
+
+def csv_separator(sample):
+    def score(delimiter):
+        widths = Counter()
+        captions = first_width = 0
+        try:
+            for row in islice(csv_rows(sample, delimiter), 48):
+                if len(row) < 2 or not any(field.strip() for field in row):
+                    continue
+                widths[len(row)] += 1
+                if not first_width:
+                    first_width = len(row)
+                captions = max(captions, sum(
+                    field.strip().casefold() in TABLE_CAPTIONS or header(field, False) for field in row
+                ))
+        except csv.Error:
+            # The sample may stop inside a quoted cell. Keep the complete records already read.
+            pass
+        return captions, sum(widths.values()), max(widths.values(), default=0), first_width
+
+    return max(CSV_SEPARATORS, key=score)
+
+
 def delimited(ext, text, out):
-    stream = io.StringIO(text, newline="")
-    first = stream.readline().rstrip("\r\n")
-    if re.fullmatch(r"(?i)sep=[,;\t|]", first):
-        delimiter = first[-1]
+    sample = text[:65536]
+    hint = CSV_HINT.match(sample)
+    csv.field_size_limit(BATCH_MAX_TEXT)
+    if hint:
+        delimiter, text = hint[2], text[hint.end():]
+    elif ext == "tsv":
+        delimiter = "\t"
     else:
-        stream.seek(0)
-        if ext == "tsv":
-            delimiter = "\t"
-        else:
-            try:
-                delimiter = csv.Sniffer().sniff(text[:65536], delimiters=",;\t|").delimiter
-            except csv.Error:
-                # Sniffer needs a complete sample of equally wide rows. Trust a delimited header in ragged exports.
-                delimiter = max((",", ";", "\t", "|"), key=first.count)
-    csv.field_size_limit(out.limit)
+        if len(text) > len(sample):
+            sample = sample[:max(sample.rfind("\r"), sample.rfind("\n"), 0)]
+        delimiter = csv_separator(sample)
     table = Table(out)
-    for row in csv.reader(stream, delimiter=delimiter, strict=True):
-        table.row(row)
+    try:
+        for row in csv_rows(text, delimiter):
+            if any(len(field) > out.limit for field in row):
+                raise FileError("Ячейка CSV или TSV превышает предел разбора. Разделите документ на части.")
+            table.row(row)
+    except csv.Error as exc:
+        if "field larger" in str(exc):
+            raise FileError("Ячейка CSV или TSV превышает предел разбора. Разделите документ на части.") from None
+        raise FileError("Не удалось разобрать CSV или TSV. Проверьте кавычки и разделитель или повторите экспорт.") from None
 
 
 class VisibleText(HTMLParser):
@@ -849,7 +898,11 @@ def project_document(ext, data, out, batch):
     elif ext == "xml" and "urn:schemas-microsoft-com:office:spreadsheet" in decode_text(data)[:32768]:
         note = legacy_sheet(data, out)
     elif ext in ("csv", "tsv"):
-        delimited(ext, decode_text(data), out)
+        try:
+            text = decode_text(data, csv_export=True)
+        except UnicodeError:
+            raise FileError("Не удалось прочитать кодировку CSV или TSV. Повторите экспорт в UTF-8.") from None
+        delimited(ext, text, out)
     elif ext in ("html", "htm"):
         parser = VisibleText(out)
         parser.feed(decode_text(data))

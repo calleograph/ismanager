@@ -112,12 +112,68 @@ def test_ooxml_excel_strict_shared_inline_custom_paths_and_repeats(ext, strict):
     assert "лунный луч" not in value
 
 
-@pytest.mark.parametrize("enc", ["utf-8-sig", "utf-16", "utf-16-be", "cp1251", "cp866", "koi8-r"])
+@pytest.mark.parametrize("enc", [
+    "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be",
+    "cp1251", "cp866", "koi8-r", "iso8859-5", "mac_cyrillic",
+])
 @pytest.mark.parametrize("sep", [";", ",", "\t", "|"])
 def test_csv_separators_and_encodings(enc, sep):
     data = f"Номер{sep}PIN-код{sep}Комментарий\r\n1{sep}4781{sep}Заявка 4781 принята\r\n"
     text, _ = extract("csv", data.encode(enc))
     assert "Комментарий" in text and "Заявка" in text and "4781" not in text and text.count(MASK) == 2
+
+
+def test_csv_ragged_export_with_title_and_space_padded_multiline_fields():
+    payload = ('\r\nОтчёт, ноябрь, выгрузка\r\n'
+               'Заявка; Пароль; Комментарий\r\n'
+               'Закрыта; fern otter; "Проверено; вручную\r\nОтвет ""отправлен"""  ;есть дополнение\r\n'
+               'В работе; fir birch\r\n'
+               'Напоминание;;Оба значения fern otter и fir birch ранее использовались')
+    text, _ = extract("csv", payload.encode("cp1251"))
+    assert text.splitlines() == [
+        "Отчёт, ноябрь, выгрузка",
+        "Заявка\t Пароль\t Комментарий",
+        f'Закрыта\t{MASK}\tПроверено; вручную Ответ "отправлен"\tесть дополнение',
+        f"В работе\t{MASK}",
+        f"Напоминание\t\tОба значения {MASK} и {MASK} ранее использовались",
+    ]
+
+
+def test_csv_padding_never_removes_spaces_inside_cells_or_unquoted_fields():
+    value = 'текст " ; из поля\r\n  "цитата"  ; продолжение'
+    quoted = '"' + value.replace('"', '""') + '"'
+    rows = list(files.csv_rows(f'  начало; {quoted}  ;  конец\r\n', ";"))
+    assert rows == [["  начало", value, "  конец"]]
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+def test_csv_quoted_separator_hint_is_used_with_cr_only_records(ext):
+    data = '\r  "sep = :"  \rНомер:Ключ:Описание\rZ77:alfa123:"часть 1: часть 2"\r'
+    text, _ = extract(ext, data.encode("utf-16"))
+    assert text == f"Номер\tКлюч\tОписание\nZ77\t{MASK}\tчасть 1: часть 2"
+
+
+def test_csv_long_multiline_record_crosses_detection_sample_without_losing_tail():
+    data = ('Номер;Пароль;Описание\r\nX1;hidden pine;"Начало\r\n'
+            + 'б' * 65_536 + '\r\nКонец";Дополнение\r\nX2;hidden fir;Вторая строка')
+    text, _ = extract("csv", data.encode(), batch=True)
+    assert text.startswith(f"Номер\tПароль\tОписание\nX1\t{MASK}\tНачало ")
+    assert text.endswith(f" Конец\tДополнение\nX2\t{MASK}\tВторая строка")
+    with pytest.raises(FileError, match="Ячейка CSV или TSV превышает предел"):
+        extract("csv", data.encode())
+
+
+@pytest.mark.parametrize(("data", "message"), [
+    (b'Note;Password;Comment\r\n1;never show this; "unterminated\r\n2;hidden value;other',
+     "Проверьте кавычки и разделитель"),
+    (b"\xff\xfeN", "Повторите экспорт в UTF-8"),
+])
+def test_csv_invalid_input_keeps_specific_error_without_cell_data(tmp_path, data, message):
+    path = tmp_path / "upload"
+    path.write_bytes(data)
+    with pytest.raises(FileError, match=message) as error:
+        extract_isolated(path, "csv")
+    assert "never show this" not in str(error.value)
 
 
 def test_csv_quoted_multiline_and_sheet_aliases():

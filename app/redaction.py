@@ -82,12 +82,15 @@ def materials():
 
 
 def page(*, original="", record=None, error="", error_field="", status=200, preview=False, ticket=""):
-    history = materials() if request.method == "GET" and record is None and not error else None
+    inline_result = record is not None and not preview and request.headers.get("X-IS-Fragment") == "redaction-form"
+    history = materials() if not error and (inline_result or request.method == "GET" and record is None) else None
     return render_template("redaction/index.html", history=history, history_query=HISTORY_QUERY,
                            record=record, original=original if len(original) <= MAX_TEXT else "",
                            error=error, error_field=error_field, hints=INPUT_HINTS, text_limit=MAX_TEXT,
                            file_limit=BATCH_MAX_BYTES, profiles=PROFILES, formats=SUPPORTED, categories=CATEGORIES,
-                           groups=GROUPS, preview=preview, ticket=ticket, nonce=secrets.token_hex(16)), status
+                           groups=GROUPS, preview=preview, ticket=ticket, nonce=secrets.token_hex(16)), status, {
+                               "X-IS-Fragment": "redaction-form",
+                           }
 
 
 @bp.route("/", methods=["GET", "POST"])
@@ -98,6 +101,9 @@ def index():
         return page()
     source = request.form.get("text", "").replace("\r\n", "\n")
     files = redaction_batch.selected_files()
+    inline_upload = request.headers.get("X-IS-Fragment") == "redaction-form"
+    if inline_upload and not files:
+        abort(400, description="Файл не получен. Проверьте соединение, затем выберите файл снова и повторите отправку.")
     preview = "preview" in request.form
     if files and source.strip():
         return page(error=INPUT_HINTS["conflict"], error_field="text", status=422)
@@ -115,6 +121,8 @@ def index():
         return db.execute("SELECT record_id FROM redaction_requests WHERE user_id=? AND nonce=?", (owner, nonce)).fetchone()
 
     if nonce and not preview and (record := previous()):
+        if inline_upload:
+            return page(record=load_record(record["record_id"]))
         return redirect(url_for("redaction.show", record_id=record["record_id"]))
     profile = request.form.get("profile", "faceless")
     glossary = request.form.get("glossary", "")

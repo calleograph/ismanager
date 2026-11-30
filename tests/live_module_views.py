@@ -64,6 +64,19 @@ def check_redaction_upload(browser, origin):
             first = {"name": "first.txt", "mimeType": "text/plain", "buffer": b"first sample"}
             second = {"name": "second.txt", "mimeType": "text/plain", "buffer": b"second sample"}
             files.set_input_files(first)
+            if javascript:
+                rejected = []
+
+                def reject_with_proxy_message(route):
+                    rejected.append(route.request.headers.get("x-csrf-token"))
+                    route.fulfill(status=403, content_type="text/plain", body="CSRF token is not provided")
+
+                page.route(origin + "/redaction/", reject_with_proxy_message, times=1)
+                submit.click()
+                expect(form.locator("#redaction-error")).to_contain_text("Сервер не подтвердил загрузку")
+                expect(page.get_by_role("heading", name="Обезличивание")).to_be_visible()
+                assert rejected == [form.locator('[name="csrf_token"]').input_value()]
+                assert files.evaluate("field => field.files.length") == 1
             form.get_by_role("button", name="Предпросмотр без сохранения").click()
             expect(page.get_by_role("heading", name="Предпросмотр")).to_be_visible(timeout=15000)
             expect(page.locator("#redacted-text")).to_have_value("first sample")
@@ -71,6 +84,14 @@ def check_redaction_upload(browser, origin):
             files.set_input_files(first)
             submit.click()
             expect(page.locator("#redacted-text")).to_have_value("first sample", timeout=15000)
+            if javascript:
+                result = page.locator(".redact-result h2")
+                first_result = result.text_content()
+                files.set_input_files(second)
+                submit.click()
+                expect(page.locator("#redacted-text")).to_have_value("second sample")
+                assert result.text_content() != first_result
+                expect(page.locator("#history .redact-materials a")).to_have_count(2)
             page.goto(origin + "/redaction/")
             files.set_input_files([first, second])
             if javascript:

@@ -23,6 +23,10 @@ from playwright.sync_api import expect, sync_playwright
 
 HOST = "ismanager.test"
 SAMPLE = Path(__file__).parent / "fixtures" / "speech-ru.ogg"
+EXCEL_CSV = (
+    '"sep=\t"\r\nЗаявка\tПароль\tКомментарий\r\n'
+    'Решена\tnorth fern sample phrase\t"Проверено\r\nОтвет отправлен"\r\n'
+).encode("utf-16")
 TLS = ssl._create_unverified_context()  # The two certificates belong to the disposable test.
 FORWARDED = {
     "Forwarded": "for=192.0.2.90;proto=http;host=other.test",
@@ -137,6 +141,15 @@ def check_modules(page, origin, label):
     page.get_by_role("button", name="Обезличить и сохранить").click()
     result = page.locator("#redacted-text").input_value()
     assert result.strip() and "example.org" not in result
+
+    page.goto(origin + "/redaction/")
+    page.locator('#redaction-form input[type="file"]').set_input_files(
+        dict(name="excel-export.csv", mimeType="text/csv", buffer=EXCEL_CSV),
+    )
+    page.get_by_role("button", name="Обезличить и сохранить").click()
+    result = page.locator("#redacted-text").input_value(timeout=30000)
+    assert "Решена" in result and "Проверено Ответ отправлен" in result
+    assert "north fern sample phrase" not in result and "sep=" not in result
 
     page.goto(origin + "/threats/")
     page.get_by_role("button", name="Создать анкету").click()

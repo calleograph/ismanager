@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
 
-from tests.live_network import SAMPLE, docker, login, published_port, wait_healthy
+from tests.live_network import EXCEL_CSV, SAMPLE, docker, login, published_port, wait_healthy
 
 
 def eventually(check, seconds=180):
@@ -144,7 +144,12 @@ with sqlite3.connect('/data/ismanager.sqlite3') as db:
         rule = post("/admin/watches/new", kind="redaction", name="Заявки", input_resource=incoming,
                     input_folder="", output_resource=outgoing, output_folder="safe", enabled="on")
         assert page.goto(origin + rule).ok
-        ticket = b"ticket;password;contact\nclosed;synthetic test phrase;demo@sample.invalid\n"
+        ticket = (
+            "Экспорт HelpDesk, учебные заявки\r\n\r\n"
+            "Заявка; Пароль; Комментарий\r\n"
+            'Закрыта; synthetic test phrase; "Проверено; вручную\r\nОтвет отправлен"\r\n'
+            "В работе; fir birch sample phrase\r\n"
+        ).encode("cp1251")
         with tempfile.TemporaryDirectory() as tmp:
             document = Path(tmp) / "private-name.csv"
             document.write_bytes(ticket)
@@ -158,7 +163,8 @@ with sqlite3.connect('/data/ismanager.sqlite3') as db:
         [filename] = results()
         assert re.fullmatch(r"ismanager-redacted-[0-9a-f]{32}\.txt", filename)
         content = docker("exec", dc, "cat", "/srv/watch-output/safe/" + filename)
-        assert "closed" in content and "synthetic test phrase" not in content and "demo@" not in content
+        assert "Закрыта" in content and "Проверено; вручную Ответ отправлен" in content and "В работе" in content
+        assert not any(value in content for value in ("synthetic test phrase", "fir birch sample phrase"))
         assert exists(dc, "/srv/watch-input/private-name.csv")
         print("Доменная папка дала обезличенный TXT с нейтральным именем. Оригинал сохранён.", flush=True)
         check_batch(page, origin, ticket)
@@ -169,6 +175,7 @@ def check_batch(page, origin, ticket):
     files = page.locator('input[type="file"][multiple]')
     files.set_input_files([
         {"name": "private-person.csv", "mimeType": "text/csv", "buffer": ticket},
+        {"name": "excel-export.csv", "mimeType": "text/csv", "buffer": EXCEL_CSV},
         {"name": "second.log", "mimeType": "text/plain", "buffer": "Заявка закрыта. Пароль: blue otter".encode()},
         {"name": "broken.pdf", "mimeType": "application/pdf", "buffer": b"broken document"},
     ])
@@ -181,15 +188,17 @@ def check_batch(page, origin, ticket):
             return False
         with ZipFile(BytesIO(reply.body())) as archive:
             names = archive.namelist()
-            if len(names) != 2:
+            if len(names) != 3:
                 return False
             assert all(re.fullmatch(r"[\w.-]+\.txt", name) and "private" not in name for name in names)
             text = "\n".join(archive.read(name).decode("utf-8") for name in names)
-            assert "closed" in text and "Заявка" in text and "blue otter" not in text
-            assert not any(marker in text for marker in ("demo@", "synthetic test phrase", "broken document"))
+            assert all(marker in text for marker in ("Закрыта", "Решена", "Заявка", "Проверено; вручную Ответ отправлен"))
+            assert not any(marker in text for marker in (
+                "blue otter", "synthetic test phrase", "fir birch sample phrase", "north fern sample phrase", "broken document",
+            ))
         return True
     eventually(archive_ready)
-    print("Пакет из трёх файлов принят в Chromium. Два проверенных TXT скачаны в ZIP, повреждённый PDF изолирован.")
+    print("Пакет CSV и LOG принят в Chromium. Три проверенных TXT скачаны в ZIP, повреждённый PDF изолирован.")
 
 
 if __name__ == "__main__":
