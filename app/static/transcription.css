@@ -11,6 +11,7 @@
 .asr-console p { margin: .4rem 0; }
 .asr-console p:empty, .asr-console pre:empty { display: none; }
 .asr-console progress { display: block; width: 100%; margin: .65rem 0; }
+.asr-console .asr-stop { display: block; margin-block-start: .65rem; }
 .asr-console a { color: #b2e5ff; }
 
 .asr-detail { max-width: 58rem; margin-inline: auto; }

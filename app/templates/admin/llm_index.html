@@ -53,7 +53,7 @@
         </details>
       </td>
       <td data-label="Состояние" class="llm-connection-status">
-        <span data-llm-probe-initial>{% if not item.enabled %}Отключено{% elif item.last_check %}<span class="{{ 'llm-ok' if item.last_check.ok else 'llm-fail' }}">{{ 'Проверено' if item.last_check.ok else item.last_check.error_label or 'Ошибка проверки' }} · {{ item.last_check.latency_ms }} мс</span>{% else %}{{ 'Ключ задан, не проверено' if item.api_key_set else 'Проверка ещё не выполнена' }}{% endif %}</span>
+        <span data-llm-probe-initial>{% if not item.enabled %}Отключено{% elif item.last_check %}<span class="{{ 'llm-ok' if item.last_check.ok else 'llm-fail' if item.last_check.error != 'format' }}">{{ 'Проверено' if item.last_check.ok else item.last_check.error_label or 'Ошибка проверки' }} · {{ item.last_check.latency_ms }} мс</span>{% else %}{{ 'Ключ задан, не проверено' if item.api_key_set else 'Проверка ещё не выполнена' }}{% endif %}</span>
         <p class="llm-probe-status" id="llm-check-{{ item.id }}" role="status"></p>
       </td>
       <td>
@@ -166,7 +166,7 @@
     <button>Проверить</button>
   </form>
   {% if result %}
-  <div class="notice {{ 'error' if not result.ok }}" role="status">
+  <div class="notice {{ 'error' if not result.ok and not result.connected }}" role="status">
     {{ result.message }}{% if result.elapsed_ms %} · {{ result.elapsed_ms }} мс{% endif %}
   </div>
   {% if effective %}
@@ -183,7 +183,7 @@
     <thead><tr><th>Время UTC</th><th>Подключение</th><th>Задача</th><th>Результат</th><th>Длительность, мс</th></tr></thead>
     <tbody>{% for event in events %}<tr>
       <td>{{ event.created }}</td><td>{{ event.name }}</td><td>{{ tasks.get(event.task,'Диагностика') }}</td>
-      <td class="{{ 'llm-ok' if event.ok else 'llm-fail' }}">{{ 'Успешно' if event.ok else event.error_label or 'Ошибка' }}</td><td>{{ event.latency_ms }}</td>
+      <td class="{{ 'llm-ok' if event.ok else 'llm-fail' if event.error != 'format' }}">{{ 'Успешно' if event.ok else event.error_label or 'Ошибка' }}</td><td>{{ event.latency_ms }}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
   {% else %}<p class="muted">Запросов пока нет.</p>{% endif %}

@@ -35,6 +35,10 @@ class RecordingError(ValueError):
     """A diagnostic safe to show to the owner of the recording."""
 
 
+class RecordingCanceled(Exception):
+    """The owner has stopped the recording job."""
+
+
 def status(data_dir, label, ready=False):
     path = data_dir / "asr-status.tmp"
     path.write_text(json.dumps({"time": time.time(), "ready": ready, "label": label}))
@@ -117,13 +121,38 @@ def recognize(model, speech):
         return str(model.decoding.decode(model.head, encoded, length)[0][0]).strip()
 
 
-def probe(path):
+def _wait_for(method, timeout, check_active):
+    if check_active is None:
+        return method(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        check_active()
+        try:
+            return method(timeout=max(0, min(.25, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+
+
+def probe(path, check_active=None):
     command = ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", FORMATS,
                "-select_streams", "a:0", "-show_entries", "stream=index:format=duration",
                "-of", "json", str(path)]
     try:
-        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
-        info = json.loads(result.stdout)
+        if check_active is None:
+            result = subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+            output = result.stdout
+        else:
+            check_active()
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                try:
+                    output, _ = _wait_for(proc.communicate, 30, check_active)
+                    if proc.returncode:
+                        raise subprocess.CalledProcessError(proc.returncode, command)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        info = json.loads(output)
     except (subprocess.SubprocessError, ValueError) as exc:
         raise RecordingError("Не удалось открыть запись. Проверьте, воспроизводится ли она у вас. Сохраните копию в MP3 или WAV и выберите её для распознавания.") from exc
     if not info.get("streams"):
@@ -137,20 +166,26 @@ def probe(path):
     return duration if math.isfinite(duration) and duration > 0 else 0
 
 
-def decode(path):
+def decode(path, check_active=None):
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
                "-format_whitelist", FORMATS, "-threads", "2", "-i", str(path), "-map", "0:a:0",
                "-t", str(MAX_SECONDS + 1), "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         try:
             while True:
-                if not select.select([proc.stdout], [], [], 60)[0]:
-                    raise RecordingError("Извлечение звука остановилось. Проверьте исходный файл.")
+                deadline = time.monotonic() + 60
+                while True:
+                    if check_active is not None:
+                        check_active()
+                    if select.select([proc.stdout], [], [], .25 if check_active is not None else 60)[0]:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RecordingError("Извлечение звука остановилось. Проверьте исходный файл.")
                 chunk = os.read(proc.stdout.fileno(), 131072)
                 if not chunk:
                     break
                 yield chunk
-            if proc.wait(timeout=30):
+            if _wait_for(proc.wait, 30, check_active):
                 raise RecordingError("Не удалось прочитать звуковую дорожку. Сохраните её в MP3 или WAV и загрузите полученный файл.")
         finally:
             if proc.poll() is None:
@@ -164,12 +199,12 @@ def timestamp(samples):
     return f"{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
 
 
-def transcribe(path, engine, progress, *, timed=False, timestamps=None):
+def transcribe(path, engine, progress, *, timed=False, timestamps=None, check_active=None):
     import numpy as np
     import torch
     from silero_vad import get_speech_timestamps
 
-    duration = probe(path)
+    duration = probe(path, check_active)
     progress(0, 0)
     vad, model = engine
     lines = []
@@ -185,6 +220,8 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None):
 
     def process(final):
         nonlocal consumed, previous_end, last_report
+        if check_active is not None:
+            check_active()
         pcm = np.frombuffer(pending, dtype="<i2").astype(np.float32) / 32768
         audio = torch.from_numpy(pcm)
         spans = get_speech_timestamps(audio, vad, sampling_rate=RATE, min_speech_duration_ms=250,
@@ -197,6 +234,8 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None):
             if not final and end > cut:
                 cut = min(cut, start)
                 break
+            if check_active is not None:
+                check_active()
             result = recognize(model, audio[start:end])
             if time.monotonic() - last_report >= 2:
                 report(consumed + end)
@@ -214,7 +253,7 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None):
         del pending[:cut * 2]
         report(consumed)
 
-    with closing(decode(path)) as audio_stream:
+    with closing(decode(path, check_active)) as audio_stream:
         for chunk in audio_stream:
             pending.extend(chunk)
             if consumed + len(pending) // 2 > RATE * MAX_SECONDS:
@@ -228,7 +267,14 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None):
     return "".join(lines)
 
 
-def recover(db):
+def _remove_canceled_source(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        LOG.warning("Unable to remove canceled recording %s", path.name)
+
+
+def recover(db, data_dir=None):
     with db:
         db.execute("""
             UPDATE transcripts SET status=CASE WHEN recoveries=0 THEN 'queued' ELSE 'failed' END,
@@ -239,6 +285,9 @@ def recover(db):
                 error=CASE WHEN recoveries=0 THEN '' ELSE 'Обработка дважды прервалась. Нажмите «Повторить обработку». Если ошибка повторится, сообщите администратору время сбоя.' END
             WHERE status='running'
         """)
+    if data_dir is not None:
+        for job_id, in db.execute("SELECT id FROM transcripts WHERE status='canceled'"):
+            _remove_canceled_source(source_path(data_dir, job_id))
 
 
 def work(db, data_dir, engine):
@@ -249,28 +298,43 @@ def work(db, data_dir, engine):
     if item is None:
         return False
     job_id = item[0]
+    path = source_path(data_dir, job_id)
+    check_at = 0
+
+    def check_active():
+        nonlocal check_at
+        now = time.monotonic()
+        if now >= check_at:
+            if not db.execute("SELECT 1 FROM transcripts WHERE id=? AND status='running'", (job_id,)).fetchone():
+                raise RecordingCanceled
+            check_at = now + .25
 
     def progress(seconds, percent):
         with db:
-            db.execute("UPDATE transcripts SET seconds=?,progress=?,recognizing_at=coalesce(recognizing_at,unixepoch()) WHERE id=?",
-                       (seconds, percent, job_id))
+            changed = db.execute("""UPDATE transcripts SET seconds=?,progress=?,recognizing_at=coalesce(recognizing_at,unixepoch())
+                                    WHERE id=? AND status='running'""", (seconds, percent, job_id)).rowcount
+        if not changed:
+            raise RecordingCanceled
         status(data_dir, "GigaAM обрабатывает запись", True)
 
     try:
         timestamps = []
-        text = transcribe(source_path(data_dir, job_id), engine, progress, timestamps=timestamps)
+        text = transcribe(path, engine, progress, timestamps=timestamps, check_active=check_active)
+    except RecordingCanceled:
+        _remove_canceled_source(path)
     except sqlite3.OperationalError:
         raise
     except Exception as exc:
-        LOG.error("Recording %s failed (%s)", job_id, type(exc).__name__)
         error = str(exc) if isinstance(exc, RecordingError) else "Сбой распознавания. Нажмите «Повторить обработку». Если ошибка повторится, сообщите администратору время сбоя."
         with db:
-            db.execute("UPDATE transcripts SET status='failed',finished_at=unixepoch(),error=? WHERE id=?", (error, job_id))
+            if db.execute("""UPDATE transcripts SET status='failed',finished_at=unixepoch(),error=?
+                             WHERE id=? AND status='running'""", (error, job_id)).rowcount:
+                LOG.error("Recording %s failed (%s)", job_id, type(exc).__name__)
     else:
         with db:
-            db.execute("UPDATE transcripts SET status='done',finished_at=unixepoch(),progress=100,original=?,body=? WHERE id=?",
-                       (text, text, job_id))
-            meeting_store.enqueue(db, transcript_id=job_id, transcript="".join(timestamps) or text)
+            if db.execute("""UPDATE transcripts SET status='done',finished_at=unixepoch(),progress=100,original=?,body=?
+                             WHERE id=? AND status='running'""", (text, text, job_id)).rowcount:
+                meeting_store.enqueue(db, transcript_id=job_id, transcript="".join(timestamps) or text)
     return True
 
 
@@ -293,7 +357,7 @@ def main():
         database = os.getenv("DATABASE") or data / "ismanager.sqlite3"
         db = folder_watch.connect(database)
         init_db(db)
-        recover(db)
+        recover(db, data)
         folder_watch.recover(db, data)
         secret = os.getenv("SECRET_KEY", "")
         interval = max(1, int(os.getenv("WATCH_POLL_SECONDS", folder_watch.INTERVAL)))

@@ -134,6 +134,56 @@ def check_redaction_upload(browser, origin):
             expect(page.locator('a[href*="/redaction/batches/"]')).to_have_count(0)
 
 
+def check_asr_cancellation(browser, page, origin):
+    upload_url = origin + "/transcription/"
+    page.goto(upload_url)
+    file = page.get_by_label("Аудио или видео")
+    submit = page.get_by_role("button", name="Расшифровать запись")
+    stop_upload = page.get_by_role("button", name="Отменить загрузку")
+    navigation = []
+    accepted = []
+
+    def hold_upload_response(route):
+        response = route.fetch()
+        assert response.status == 201
+        accepted.append(response.json()["location"])
+
+    page.route(upload_url, hold_upload_response, times=1)
+    page.on("framenavigated", lambda frame: navigation.append(frame.url))
+    file.set_input_files(dict(name="Учебная отправка.wav", mimeType="audio/wav", buffer=b"test recording"))
+    with page.expect_request(lambda req: req.method == "POST" and req.url == upload_url) as pending:
+        submit.click()
+    with page.expect_response(lambda res: res.url.endswith("/transcription/cancel-upload")) as stopped:
+        stop_upload.click()
+    assert stopped.value.ok
+    assert pending.value.failure == "net::ERR_ABORTED"
+    expect(page.get_by_text("Загрузка отменена.", exact=True)).to_be_visible()
+    expect(stop_upload).to_be_hidden()
+    expect(submit).to_be_enabled()
+    assert file.evaluate("(input) => input.files.length") == 1
+    assert not navigation
+    assert len(accepted) == 1
+    assert page.request.get(origin + accepted[0] + "/status").json()["state"] == "canceled"
+
+    page.goto(origin + "/transcription/cancel-running")
+    navigation.clear()
+    stop_recognition = page.get_by_role("button", name="Отменить распознавание")
+    with page.expect_response(lambda res: res.url.endswith("/cancel-running/cancel")) as stopped:
+        stop_recognition.click()
+    assert stopped.value.ok
+    canceled = page.get_by_role("heading", name="Обработка отменена")
+    expect(canceled).to_be_visible(timeout=10000)
+    expect(canceled).to_be_focused()
+    expect(stop_recognition).to_be_hidden()
+    assert not navigation
+
+    with browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state()) as context:
+        without_js = context.new_page()
+        without_js.goto(origin + "/transcription/cancel-queued")
+        without_js.get_by_role("button", name="Отменить распознавание").click()
+        expect(without_js.get_by_role("heading", name="Обработка отменена")).to_be_visible()
+
+
 def check_results(app, page, origin):
     navigations = []
     page.goto(origin + "/transcription/example")
@@ -210,6 +260,9 @@ def run(directory):
         db.executemany("INSERT INTO watch_resources(name,kind,path) VALUES(?,'local',?)",
                        ((f"Учебная папка {n}", str(n)) for n in range(80)))
         db.execute("INSERT INTO transcripts(id,owner,filename,status) VALUES('example',?,'Учебная запись','running')", (owner,))
+        db.executemany("INSERT INTO transcripts(id,owner,filename,status) VALUES (?,?,?,?)",
+                       [("cancel-running", owner, "Прерывание распознавания", "running"),
+                        ("cancel-queued", owner, "Отмена из очереди", "queued")])
         db.commit()
     server = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -226,6 +279,7 @@ def run(directory):
             page.get_by_label("Пароль", exact=True).fill(password)
             page.get_by_role("button", name="Войти").click()
             first_screen(page, origin, ADMIN_ACTIONS)
+            check_asr_cancellation(browser, page, origin)
             check_results(app, page, origin)
             browser.close()
     finally:
@@ -236,4 +290,4 @@ def run(directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(directory)
-    print("45 first-screen actions, single and batch upload with and without JavaScript, stationary results, one-time downloads and session cleanup passed.")
+    print("45 first-screen actions, upload and ASR cancellation, stationary results, one-time downloads and session cleanup passed.")

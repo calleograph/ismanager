@@ -10,15 +10,16 @@ from test_platform import first_login, token
 
 
 @contextmanager
-def gateway():
+def gateway(*answers):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, dict(self.headers), body))
+            answer = answers[min(len(calls) - 1, len(answers) - 1)] if answers else '{"status":"ok"}'
             payload = json.dumps({
-                "choices": [{"message": {"content": '{"status":"ok"}'}, "finish_reason": "stop"}],
+                "choices": [{"message": {"content": answer}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 25, "completion_tokens": 6},
             }).encode()
             self.send_response(200)
@@ -130,3 +131,24 @@ def test_llm_admin_errors_preserve_settings_but_clear_secrets(tmp_path):
     assert error.status_code == 422
     assert "Учебное подключение" in error.get_data(as_text=True)
     assert b"test-api-key" not in error.data and b"test-header-value" not in error.data
+
+
+def test_non_strict_probe_reads_fenced_json_and_reports_format_separately(tmp_path):
+    app = create_app(dict(TESTING=True, DATA_DIR=tmp_path, SECRET_KEY=secrets.token_hex(32)))
+    client, _ = first_login(app)
+    csrf = token(client.get("/admin/llm/connections/new/"))
+    with gateway('```json\n{"status":"ok"}\n```', "Обычный текст") as (base, seen):
+        form = fields(base) | {"csrf_token": csrf}
+        del form["supports_json"]
+        assert client.post("/admin/llm/connections/new/", data=form).status_code == 303
+        path = "/admin/llm/connections/1/check"
+        response = client.post(path, data={"csrf_token": csrf}, headers={"Accept": "application/json"})
+        assert response.json["ok"] and response.json["connected"]
+        assert "response_format" not in seen[0][2]
+        assert seen[0][2]["messages"][-1]["content"] == 'Ответь только объектом JSON {"status":"ok"}.'
+        response = client.post(path, data={"csrf_token": csrf}, headers={"Accept": "application/json"})
+        assert not response.json["ok"] and response.json["connected"]
+        assert response.json["message"] == "API ответил. Контрольный JSON не распознан."
+        assert "Обычный текст" not in response.text
+    page = client.get("/admin/llm/?tab=connections").text
+    assert 'class="">API ответил. Контрольный JSON не распознан.' in page

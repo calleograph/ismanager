@@ -6,6 +6,52 @@ if (uploadForm) {
   const error = document.getElementById("media-error");
   const checkUploads = uploadForm.querySelector("[data-check-uploads]");
   const panel = uploadForm.querySelector("[data-upload-console]");
+  const stage = panel.querySelector("[data-upload-stage]");
+  const progress = panel.querySelector("progress");
+  const count = panel.querySelector("[data-upload-count]");
+  const cancel = panel.querySelector("[data-upload-cancel]");
+  const button = uploadForm.querySelector("button[type=submit]");
+  let active = null;
+
+  function finishUpload() {
+    active = null;
+    button.disabled = media.disabled = false;
+    cancel.hidden = true;
+  }
+
+  cancel.addEventListener("click", async () => {
+    if (!active || cancel.disabled) return;
+    const {xhr, token} = active;
+    const restoreFocus = document.activeElement === cancel;
+    cancel.disabled = true;
+    stage.textContent = "Отменяем загрузку…";
+    xhr.abort();
+    progress.hidden = true;
+    count.textContent = "";
+    try {
+      const response = await fetch(uploadForm.dataset.cancelUrl, {
+        method: "POST",
+        headers: {"Accept": "application/json"},
+        body: new URLSearchParams({csrf_token: uploadForm.elements.csrf_token.value, upload_token: token}),
+      });
+      const result = await response.json();
+      if (response.ok && result.state === "canceled") {
+        stage.textContent = "Загрузка отменена.";
+      } else if (response.status === 409 && result.error) {
+        stage.textContent = result.error;
+        checkUploads.hidden = false;
+      } else {
+        throw new Error();
+      }
+    } catch {
+      stage.textContent = "Передача остановлена. Сервер не подтвердил отмену. Проверьте «Мои записи».";
+      checkUploads.hidden = false;
+    } finally {
+      finishUpload();
+      if (restoreFocus && (document.activeElement === document.body || document.activeElement === cancel)) button.focus();
+    }
+  });
+
   media.addEventListener("change", () => {
     error.hidden = true;
     error.textContent = "";
@@ -15,10 +61,7 @@ if (uploadForm) {
   });
   uploadForm.addEventListener("submit", event => {
     event.preventDefault();
-    const stage = panel.querySelector("[data-upload-stage]");
-    const progress = panel.querySelector("progress");
-    const count = panel.querySelector("[data-upload-count]");
-    const button = uploadForm.querySelector("button[type=submit]");
+    if (active) return;
     const file = media.files[0];
     progress.value = 0;
     count.textContent = "";
@@ -36,21 +79,29 @@ if (uploadForm) {
     checkUploads.hidden = true;
     media.removeAttribute("aria-invalid");
     panel.hidden = false;
+    progress.hidden = cancel.hidden = cancel.disabled = false;
     button.disabled = true;
     stage.textContent = "Отправка записи на сервер";
     const xhr = new XMLHttpRequest();
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    active = {xhr, token};
+    const current = () => active?.xhr === xhr && !cancel.disabled;
     xhr.open("POST", uploadForm.action || location.href);
     xhr.responseType = "json";
     xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader("X-CSRF-Token", uploadForm.elements.csrf_token.value);
     xhr.upload.onprogress = e => {
-      if (!e.lengthComputable) return;
+      if (!current() || !e.lengthComputable) return;
       const percent = Math.round(100 * e.loaded / e.total);
       progress.value = percent;
       count.textContent = percent + "% · " + (e.loaded / 1048576).toFixed(1) + " из " +
         (e.total / 1048576).toFixed(1) + " МиБ";
     };
-    xhr.upload.onload = () => { stage.textContent = "Файл передан. Сервер принимает запись в очередь."; };
+    xhr.upload.onload = () => {
+      if (current()) stage.textContent = "Файл передан. Сервер принимает запись в очередь.";
+    };
     const failed = () => {
+      if (!current()) return;
       panel.hidden = true;
       if (typeof xhr.response?.error === "string") {
         error.textContent = xhr.response.error;
@@ -61,15 +112,16 @@ if (uploadForm) {
         checkUploads.hidden = false;
       }
       error.hidden = false;
-      button.disabled = false;
-      media.disabled = false;
+      finishUpload();
     };
     xhr.onerror = xhr.onabort = failed;
     xhr.onload = () => {
+      if (!current()) return;
       if (xhr.status === 201 && xhr.response?.location) location.assign(xhr.response.location);
       else failed();
     };
     const body = new FormData(uploadForm);
+    body.set("upload_token", token);
     media.disabled = true;
     xhr.send(body);
   });
@@ -80,6 +132,35 @@ if (panel) {
   const log = panel.querySelector("[data-asr-log]");
   const progress = panel.querySelector("progress");
   const connection = panel.querySelector("[data-asr-connection]");
+  const cancelForm = document.querySelector("[data-asr-cancel]");
+  const cancelButton = cancelForm.querySelector("button");
+  const cancelFeedback = cancelForm.querySelector("[data-asr-cancel-feedback]");
+  const announcements = {
+    done: "Стенограмма готова.",
+    failed: "Запись не удалось расшифровать.",
+    canceled: "Обработка отменена.",
+  };
+  cancelForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (cancelButton.disabled) return;
+    cancelButton.disabled = true;
+    cancelFeedback.textContent = "Отменяем распознавание…";
+    try {
+      const response = await fetch(cancelForm.action, {
+        method: "POST", body: new FormData(cancelForm), headers: {"Accept": "application/json"},
+      });
+      const result = await response.json();
+      if (response.ok && result.state === "canceled") {
+        cancelFeedback.textContent = result.stage;
+        return;
+      }
+      if (response.status !== 409 || !result.error) throw new Error();
+      cancelFeedback.textContent = result.error;
+    } catch {
+      cancelFeedback.textContent = "Сервер не подтвердил отмену. Проверьте состояние записи или попробуйте ещё раз.";
+    }
+    cancelButton.disabled = false;
+  });
   const poll = async () => {
     if (!document.hidden) {
       try {
@@ -90,16 +171,23 @@ if (panel) {
         }
         if (!response.ok) throw new Error();
         const job = await response.json();
-        if (job.state === "done" || job.state === "failed") {
+        if (Object.hasOwn(announcements, job.state)) {
           const result = await fetch(location.href, {cache: "no-store"});
           if (!result.ok) throw new Error();
           const fresh = new DOMParser().parseFromString(await result.text(), "text/html").querySelector("#asr-result");
-          if (!fresh || !["done", "failed"].includes(fresh.dataset.state)) throw new Error();
+          if (!fresh || !Object.hasOwn(announcements, fresh.dataset.state)) throw new Error();
+          const restoreFocus = document.activeElement === cancelButton ||
+            (cancelButton.disabled && document.activeElement === document.body);
           document.querySelector("#asr-result").replaceWith(fresh);
           document.querySelector(".asr-remove").hidden = false;
-          document.getElementById("asr-announcement").textContent = job.state === "done" ? "Стенограмма готова." : "Запись не удалось расшифровать.";
+          document.getElementById("asr-announcement").textContent = announcements[fresh.dataset.state];
           prepareEditor();
           prepareMeeting();
+          if (restoreFocus && fresh.dataset.state === "canceled") {
+            const heading = fresh.querySelector("[data-stage]");
+            heading.tabIndex = -1;
+            heading.focus({preventScroll: true});
+          }
           return;
         }
         document.querySelector(".asr-remove").hidden = job.state === "running";

@@ -1,9 +1,10 @@
 import io
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from flask import Flask, g
 from jinja2 import DictLoader
@@ -143,6 +144,65 @@ class RecordingTests(unittest.TestCase):
         self.assertIn(transcription.UPLOAD_ERRORS["large"], response.text)
         self.assertFalse(list((self.folder / "media").iterdir()))
 
+    def test_cancel_upload_before_and_after_acceptance_without_recreating_it(self):
+        token = "a" * 32
+        headers = {"Accept": "application/json"}
+        cancel_url = "/transcription/cancel-upload"
+
+        def send():
+            return self.client.post("/transcription/", headers=headers, data={
+                "upload_token": token, "media": (io.BytesIO(b"sample"), "test.wav"),
+            })
+
+        def cancel():
+            return self.client.post(cancel_url, headers=headers, data={"upload_token": token})
+
+        self.assertEqual(cancel().json, {"state": "canceled"})
+        self.assertEqual(send().status_code, 409)
+        self.assertFalse((self.folder / "media").exists())
+        self.owner = 2
+        accepted = send()
+        self.assertEqual(accepted.status_code, 201)
+        page = accepted.json["location"]
+        job_id = page.rsplit("/", 1)[1]
+        self.assertEqual(send().json, {"location": page})
+        self.owner = 1
+        self.assertEqual(self.client.post(page + "/cancel").status_code, 404)
+        self.assertTrue(asr_store.source_path(self.folder, job_id).exists())
+        self.owner = 2
+        self.assertEqual(cancel().json, {"state": "canceled"})
+        self.assertEqual(self.client.get(page + "/status").json["state"], "canceled")
+        self.assertFalse(asr_store.source_path(self.folder, job_id).exists())
+        self.assertFalse(worker.work(self.db, self.folder, None))
+        self.assertEqual(self.client.post(page + "/delete").status_code, 302)
+        self.assertEqual(send().status_code, 409)
+
+    def test_cancel_running_job_blocks_late_progress_and_results(self):
+        page = self.upload()
+        job_id = page.rsplit("/", 1)[1]
+        observations = []
+
+        def inference(_path, _engine, progress, *, timestamps, check_active):
+            progress(7, 23)
+            result = self.client.post(page + "/cancel", headers={"Accept": "application/json"})
+            observations.append((result.status_code, result.json["state"]))
+            for operation in (check_active, lambda: progress(8, 24)):
+                try:
+                    operation()
+                except worker.RecordingCanceled:
+                    observations.append("stopped")
+            timestamps.append("Поздний результат.")
+            return "Поздний результат."
+
+        with patch.object(worker, "transcribe", side_effect=inference):
+            self.assertTrue(worker.work(self.db, self.folder, None))
+        self.assertEqual(observations, [(200, "canceled"), "stopped", "stopped"])
+        self.assertEqual(self.db.execute("SELECT status,body,seconds,progress FROM transcripts").fetchone(),
+                         ("canceled", "", 7, 23))
+        self.assertFalse(asr_store.source_path(self.folder, job_id).exists())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM meeting_outputs").fetchone())
+        self.assertEqual(self.client.post(page + "/retry").status_code, 409)
+
     def test_restart_reclaims_once_and_protects_active_recording(self):
         page = self.upload()
         with self.db:
@@ -194,14 +254,31 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual((self.folder / "weights").read_bytes(), b"model")
 
     def test_probe_invalid_or_no_audio(self):
-        import subprocess
-
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b'{"streams":[]}')):
             with self.assertRaisesRegex(worker.RecordingError, "нет звуковой"):
                 worker.probe(self.folder / "dummy")
         with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ffprobe", 30)):
             with self.assertRaises(worker.RecordingError):
                 worker.probe(self.folder / "dummy")
+
+    def test_ffmpeg_stops_when_decode_is_waiting_for_audio(self):
+        with patch.object(worker.subprocess, "Popen") as start, patch.object(worker.select, "select") as select:
+            process = start.return_value.__enter__.return_value
+            process.poll.return_value = None
+            select.return_value = ([], [], [])
+            check = Mock(side_effect=[None, worker.RecordingCanceled])
+            with self.assertRaises(worker.RecordingCanceled):
+                next(worker.decode(self.folder / "dummy", check))
+            process.kill.assert_called_once()
+
+    def test_worker_restart_removes_source_left_after_cancellation(self):
+        page = self.upload()
+        job_id = page.rsplit("/", 1)[1]
+        with self.db:
+            self.db.execute("UPDATE transcripts SET status='canceled' WHERE id=?", (job_id,))
+        worker.recover(self.db, self.folder)
+        self.assertFalse(asr_store.source_path(self.folder, job_id).exists())
+        self.assertEqual(self.client.get(page + "/status").json["state"], "canceled")
 
 
     def test_status_owner_isolated_and_real_milestones(self):
@@ -212,7 +289,7 @@ class RecordingTests(unittest.TestCase):
         page = response.json["location"]
         assert self.client.get(page + "/status").json["state"] == "queued"
 
-        def inference(path, engine, progress, *, timestamps):
+        def inference(path, engine, progress, *, timestamps, check_active):
             progress(5, 50)
             state = self.client.get(page + "/status").json
             assert state["state"] == "running" and state["stage"] == "Распознавание русской речи"

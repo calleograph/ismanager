@@ -36,6 +36,11 @@
       <a class="btn" href="{{ url_for('.index', _anchor='media') }}">Выбрать другую запись</a>
       <button class="secondary" type="submit">Повторить обработку</button>
     </form>
+    {% elif job.status == 'canceled' %}
+    <h2 data-stage>Обработка отменена</h2>
+    <div class="asr-toolbar">
+      <a class="btn secondary" href="{{ url_for('.index', _anchor='media') }}">Выбрать запись для загрузки</a>
+    </div>
     {% else %}<h2 data-stage>{{ report.stage }}</h2>{% endif %}
     {% set active = job.status in ('queued','running') %}
     {% if not active %}<details class="asr-history"><summary>Ход обработки{% if report.elapsed is not none %} · {{ report.elapsed }} с{% endif %}</summary>{% endif %}
@@ -50,6 +55,13 @@
       <noscript><a href="{{ url_for('.detail', job_id=job.id) }}">Обновить состояние</a></noscript>
       {% endif %}
     </div>
+    {% if active %}
+    <form action="{{ url_for('.cancel', job_id=job.id) }}" method="post" data-asr-cancel class="asr-toolbar">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="secondary" type="submit">Отменить распознавание</button>
+      <span data-asr-cancel-feedback role="status"></span>
+    </form>
+    {% endif %}
     {% if not active %}</details>{% endif %}
   </section>
   <details class="asr-remove"{% if job.status=='running' %} hidden{% endif %}>

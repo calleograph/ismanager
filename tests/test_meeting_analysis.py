@@ -67,6 +67,9 @@ def test_ungrouped_dialogue_uses_editorial_semantics_and_reviews_corrections():
     assert len(calls) == 4
     assert calls[0][2]["sources"][1]["id"] == 2
     assert "Удаляй повторы, слова-паразиты и технический шум" in calls[0][1]
+    assert calls[1][2]["record"]["items"][2]["review_index"] == 3
+    assert calls[1][2]["record"]["items"][2]["sources"] == [4]
+    assert "Пустой срок или ответственный допустимы" in calls[1][1]
     assert "нет" in calls[2][2]["review_notes"][0]
 
 

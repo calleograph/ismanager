@@ -1,12 +1,11 @@
 """Administrator views for language model connections and settings."""
-import json
 import time
 
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 from . import llm_catalog
 from .db import audit, get_db
-from .llm_client import LlmError, complete
+from .llm_client import LlmError, complete, completion_object
 from .meeting_protocol import REQUEST_LIMITS
 
 
@@ -196,26 +195,28 @@ def delete(profile_id):
 def run_probe(db, item, purpose):
     started = time.monotonic()
     schema = PROBE_SCHEMA if item.get("supports_json") else None
-    prompt = 'Верни объект {"status":"ok"} по заданной схеме.' if schema else "Ответь ровно IS_MANAGER_OK."
+    prompt = ('Верни объект {"status":"ok"} по заданной схеме.' if schema
+              else 'Ответь только объектом JSON {"status":"ok"}.')
     measured = None
     try:
         measured = complete(item, "Это тестовое сообщение IS Manager.", prompt, purpose=purpose, max_tokens=64,
                             schema=schema, deadline=started + 8)
-        body = measured.text.strip()
-        ok = json.loads(body) == {"status": "ok"} if schema else body == "IS_MANAGER_OK"
-        message = "Модель вернула контрольный ответ." if ok else "Провайдер ответил. Контрольный формат не подтверждён."
-        error = "" if ok else "format"
-    except (json.JSONDecodeError, TypeError):
-        ok, message, error = False, "Провайдер ответил. Контрольный формат не подтверждён.", "format"
+        ok = completion_object(measured.text) == {"status": "ok"}
     except LlmError as exc:
         ok, message, error = False, str(exc), exc.code
+    except ValueError:
+        ok = False
+    if measured is not None:
+        message = "Модель вернула контрольный ответ." if ok else llm_catalog.ERROR_LABELS["format"]
+        error = "" if ok else "format"
     elapsed = int((time.monotonic() - started) * 1000)
     with db:
         llm_catalog.record_event(db, item["id"], "diagnostic", ok=ok, latency_ms=elapsed, error=error,
                                  input_tokens=measured.input_tokens if measured else 0,
                                  output_tokens=measured.output_tokens if measured else 0)
         audit("llm.connection_checked", g.user["id"])
-    return dict(ok=ok, message=message, elapsed_ms=elapsed, max_tokens=measured.max_tokens if measured else None)
+    return dict(ok=ok, connected=measured is not None, message=message, elapsed_ms=elapsed,
+                max_tokens=measured.max_tokens if measured else None)
 
 
 def probe_profile(db, profile_id):

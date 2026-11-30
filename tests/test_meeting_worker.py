@@ -36,7 +36,7 @@ def test_uploaded_recording_enqueues_and_generates_both_html_files(tmp_path):
             db.execute("INSERT INTO transcripts(id,owner,filename) VALUES('record',1,'test.wav')")
             db.execute("UPDATE meeting_settings SET map_enabled=1")
 
-        def recognized(_file, _engine, _progress, *, timestamps):
+        def recognized(_file, _engine, _progress, *, timestamps, check_active):
             timestamps.append("[00:00:04.000 – 00:00:20.000] " + TRANSCRIPT + "\n")
             return TRANSCRIPT
 

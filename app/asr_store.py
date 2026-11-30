@@ -78,6 +78,13 @@ def init_db(db):
         CREATE INDEX IF NOT EXISTS transcripts_owner ON transcripts(owner);
         CREATE INDEX IF NOT EXISTS transcripts_recent ON transcripts(owner,created DESC,id DESC);
         CREATE INDEX IF NOT EXISTS transcripts_queue ON transcripts(status);
+        CREATE TABLE IF NOT EXISTS transcript_uploads (
+            owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token TEXT NOT NULL,
+            job_id TEXT REFERENCES transcripts(id) ON DELETE SET NULL,
+            expires INTEGER NOT NULL,
+            PRIMARY KEY (owner,token)
+        );
         CREATE TABLE IF NOT EXISTS watch_resources (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
             kind TEXT NOT NULL CHECK(kind IN ('local','smb')), path TEXT NOT NULL DEFAULT '',

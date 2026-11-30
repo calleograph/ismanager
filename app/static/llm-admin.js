@@ -31,7 +31,7 @@ for (const form of document.querySelectorAll('[data-llm-probe]')) {
       });
       if (!response.ok && response.status !== 422) throw new Error('check');
       const result = await response.json();
-      output.classList.add(result.ok ? 'llm-ok' : 'llm-fail');
+      if (result.ok || !result.connected) output.classList.add(result.ok ? 'llm-ok' : 'llm-fail');
       output.textContent = (result.message || result.error) + (result.elapsed_ms ? ' · ' + result.elapsed_ms + ' мс' : '');
     } catch {
       output.classList.add('llm-fail');

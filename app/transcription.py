@@ -1,5 +1,6 @@
 """Authenticated recording uploads, transcript editor and exports."""
 from pathlib import Path
+import re
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -18,7 +19,7 @@ from .telemetry import public_counters, worker_info
 
 bp = Blueprint("transcription", __name__, url_prefix="/transcription")
 STATUS = {"queued": "В очереди", "running": "Идёт распознавание",
-          "done": "Готово", "failed": "Ошибка"}
+          "done": "Готово", "failed": "Ошибка", "canceled": "Отменено"}
 MEETING_STATUS = {
     "queued": "Протокол в очереди",
     "running": "Формируем протокол",
@@ -28,6 +29,10 @@ MEETING_STATUS = {
 MEETING_FILES = {"protocol": "meeting-protocol.html", "map": "meeting-map.html"}
 MAX_UPLOAD = 512 * 1024 * 1024
 MAX_TEXT = 2_000_000
+UPLOAD_TOKEN = re.compile(r"[a-f0-9]{32}")
+UPLOAD_RECEIPT_TTL = 86400
+UPLOAD_CANCELED = "Загрузка записи отменена."
+ALREADY_FINISHED = "Обработка уже завершилась. Откройте запись, чтобы посмотреть результат."
 UPLOAD_ERRORS = {
     "missing": "В поле «Аудио или видео» выберите запись, затем нажмите «Расшифровать запись».",
     "empty": "В выбранном файле 0 байт. Выберите копию записи со звуком.",
@@ -53,6 +58,25 @@ def _job(job_id):
     return row
 
 
+def _receipt(db, token):
+    return db.execute("SELECT job_id FROM transcript_uploads WHERE owner=? AND token=? AND expires>unixepoch()",
+                      (g.user["id"], token)).fetchone()
+
+
+def _store_receipt(db, token, job_id=None):
+    db.execute("INSERT INTO transcript_uploads(owner,token,job_id,expires) VALUES (?,?,?,unixepoch()+?)",
+               (g.user["id"], token, job_id, UPLOAD_RECEIPT_TTL))
+
+
+def _upload_response(job_id):
+    if job_id is None:
+        return {"state": "canceled", "error": UPLOAD_CANCELED}, 409
+    location = url_for(".detail", job_id=job_id)
+    if request.accept_mimetypes.best == "application/json":
+        return {"location": location}, 201
+    return redirect(location)
+
+
 def upload_page(error=None, status=200):
     if error and request.accept_mimetypes.best == "application/json":
         return {"error": error}, status
@@ -67,6 +91,12 @@ def upload_page(error=None, status=200):
 def index():
     db = get_db()
     if request.method == "POST":
+        token = request.form.get("upload_token")
+        if token:
+            if not UPLOAD_TOKEN.fullmatch(token):
+                return upload_page("Откройте форму загрузки заново и выберите запись.", 422)
+            if receipt := _receipt(db, token):
+                return _upload_response(receipt["job_id"])
         media = request.files.get("media")
         if media is None or not media.filename or not media.filename.strip():
             return upload_page(UPLOAD_ERRORS["missing"], 422)
@@ -75,29 +105,38 @@ def index():
         dest = source_path(_data(), job_id)
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         size = 0
+        created = retained = False
+        check_at = time.monotonic() + .25
         try:
             with dest.open("xb") as out:
+                created = True
                 while chunk := media.stream.read(1024 * 1024):
                     size += len(chunk)
                     if size > MAX_UPLOAD:
                         raise RequestEntityTooLarge()
+                    if token and time.monotonic() >= check_at:
+                        if receipt := _receipt(db, token):
+                            return _upload_response(receipt["job_id"])
+                        check_at = time.monotonic() + .25
                     out.write(chunk)
             if not size:
-                dest.unlink()
                 return upload_page(UPLOAD_ERRORS["empty"], 422)
-            db.execute("INSERT INTO transcripts(id, owner, filename, accepted_at) VALUES (?,?,?,unixepoch())",
-                       (job_id, g.user["id"], name or "Запись"))
-            db.commit()
+            with db:
+                if token:
+                    db.execute("DELETE FROM transcript_uploads WHERE expires<=unixepoch()")
+                    if receipt := _receipt(db, token):
+                        return _upload_response(receipt["job_id"])
+                db.execute("INSERT INTO transcripts(id, owner, filename, accepted_at) VALUES (?,?,?,unixepoch())",
+                           (job_id, g.user["id"], name or "Запись"))
+                if token:
+                    _store_receipt(db, token, job_id)
+            retained = True
         except RequestEntityTooLarge:
-            dest.unlink(missing_ok=True)
             return upload_page(UPLOAD_ERRORS["large"], 413)
-        except Exception:
-            dest.unlink(missing_ok=True)
-            raise
-        location = url_for(".detail", job_id=job_id)
-        if request.accept_mimetypes.best == "application/json":
-            return {"location": location}, 201
-        return redirect(location)
+        finally:
+            if created and not retained:
+                dest.unlink(missing_ok=True)
+        return _upload_response(job_id)
 
     return upload_page()
 
@@ -150,6 +189,55 @@ def job_status(job_id):
     if row["status"] == "done":
         report["meeting"] = meeting_report(job_id)
     return report
+
+
+def _cancel_recording(db, job_id):
+    db.execute("""UPDATE transcripts SET status='canceled',finished_at=unixepoch(),error=''
+                  WHERE id=? AND owner=? AND status IN ('queued','running')""",
+               (job_id, g.user["id"]))
+    return _job(job_id)
+
+
+@bp.post("/cancel-upload")
+def cancel_upload():
+    token = request.form.get("upload_token", "")
+    if not UPLOAD_TOKEN.fullmatch(token):
+        return {"error": "Не удалось определить загрузку. Откройте «Мои записи»."}, 422
+    db = get_db()
+    with db:
+        db.execute("DELETE FROM transcript_uploads WHERE expires<=unixepoch()")
+        receipt = _receipt(db, token)
+        if receipt is None:
+            # A buffering proxy can deliver the original upload after this request.
+            _store_receipt(db, token)
+            return {"state": "canceled"}
+        job_id = receipt["job_id"]
+        if job_id is None:
+            return {"state": "canceled"}
+        job = _cancel_recording(db, job_id)
+    if job["status"] != "canceled":
+        return {"state": job["status"], "location": url_for(".detail", job_id=job_id),
+                "error": ALREADY_FINISHED}, 409
+    source_path(_data(), job_id).unlink(missing_ok=True)
+    return {"state": "canceled"}
+
+
+@bp.post("/<job_id>/cancel")
+def cancel(job_id):
+    db = get_db()
+    with db:
+        job = _cancel_recording(db, job_id)
+    stopped = job["status"] == "canceled"
+    if stopped:
+        source_path(_data(), job_id).unlink(missing_ok=True)
+    if request.accept_mimetypes.best == "application/json":
+        report = job_report(job)
+        if not stopped:
+            report["error"] = ALREADY_FINISHED
+        return report, 200 if stopped else 409
+    if not stopped:
+        flash(ALREADY_FINISHED, "error")
+    return redirect(url_for(".detail", job_id=job_id))
 
 
 @bp.post("/<job_id>/meeting")

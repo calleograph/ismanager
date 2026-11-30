@@ -71,6 +71,22 @@ class Completion:
     max_tokens: int
 
 
+def completion_object(text):
+    """Read a JSON object, including a single Markdown code fence."""
+    if not isinstance(text, str) or len(text) > 150_000:
+        raise ValueError("Некорректный JSON.")
+    text = text.strip()
+    if match := re.fullmatch(r"```(?:json)?\s*([\s\S]+?)\s*```", text, re.I):
+        text = match[1]
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("Некорректный JSON.") from None
+    if not isinstance(value, dict):
+        raise ValueError("Ожидался объект JSON.")
+    return value
+
+
 def validate_endpoint(base_url, api_type="openai_compatible", *, allow_http=False):
     address = base_url.strip() or DEFAULT_BASE.get(api_type, "")
     try:
