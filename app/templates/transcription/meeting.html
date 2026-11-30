@@ -1,0 +1,21 @@
+{% set state = meeting.state if meeting else 'missing' %}
+{% set pending = state in ('queued', 'running') %}
+<section class="asr-meeting" id="asr-meeting" aria-labelledby="asr-meeting-title"
+         {% if pending %}data-meeting-url="{{ url_for('.job_status', job_id=job.id) }}"{% endif %}>
+  <div class="asr-heading">
+    <h2 id="asr-meeting-title">Протокол встречи</h2>
+    <span role="status" data-meeting-stage>{{ meeting.stage if meeting else '' }}</span>
+  </div>
+  <p class="notice error" data-meeting-error{% if state != 'failed' or not meeting.error %} hidden{% endif %}>{{ meeting.error if meeting else '' }}</p>
+  <p data-meeting-connection role="status"></p>
+  <div class="asr-toolbar" data-meeting-downloads{% if state != 'done' %} hidden{% endif %}>
+    <a class="btn secondary" href="{{ url_for('.export_meeting', job_id=job.id, kind='protocol') }}" download>{{ icon('download') }} Скачать протокол (HTML)</a>
+    <a class="btn secondary" href="{{ url_for('.export_meeting', job_id=job.id, kind='map') }}" download data-meeting-map{% if not meeting or not meeting.has_map %} hidden{% endif %}>{{ icon('download') }} Скачать карту встречи (HTML)</a>
+  </div>
+  <form class="asr-toolbar" action="{{ url_for('.request_meeting', job_id=job.id) }}" method="post"
+        data-meeting-request{% if state not in ('missing', 'failed') %} hidden{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="secondary" type="submit">{{ 'Повторить формирование' if state == 'failed' else 'Сформировать протокол' }}</button>
+  </form>
+  {% if pending %}<noscript><a href="{{ url_for('.detail', job_id=job.id, _anchor='asr-meeting') }}">Обновить состояние протокола</a></noscript>{% endif %}
+</section>

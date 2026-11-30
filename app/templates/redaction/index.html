@@ -33,7 +33,7 @@
   <label>Исходный текст<textarea name="text" aria-describedby="redaction-error"{% if error_field=="text" %} aria-invalid="true" autofocus{% endif %} rows="4" placeholder="Вставьте текст для обработки">{{ request.form.get('text','') if error else '' }}</textarea></label>
   </div><div>
   <label>Файлы для обезличивания<input type="file" name="file" multiple aria-describedby="redaction-file-hint redaction-error"{% if error_field=="file" %} aria-invalid="true" autofocus{% endif %} accept=".{{ formats|join(',.') }}"></label>
-  <p class="muted" id="redaction-file-hint">Один файл — отдельный результат. Несколько — пакет с полным профилем Faceless. До {{ file_limit//1048576 }} МиБ на файл.</p>
+  <p class="muted" id="redaction-file-hint">Один файл — отдельный результат. Несколько — пакет с полным профилем. До {{ file_limit//1048576 }} МиБ на файл.</p>
   <details><summary>Поддерживаемые форматы</summary><p>{{ formats|join(', ')|upper }}. Для сканов используется распознавание текста (OCR).</p></details>
   </div></div>
   <details class="redact-settings"{% if error_field in ('groups','profile','glossary') or error and request.form.get('glossary') %} open{% endif %}><summary>Настройки обработки</summary>

@@ -296,10 +296,13 @@ def rule_edit(rule_id=None):
             error = "Название правила или входная папка уже используется. Проверьте настройки правила."
     files = []
     if row:
-        files = db.execute("""SELECT id,name,output_name,state,error,processing_note,datetime(updated,'unixepoch') AS changed
-                              FROM watch_files WHERE rule_id=? AND (?='' OR state=?)
-                              AND instr(casefold(name || ' ' || output_name),?)>0
-                              ORDER BY updated DESC,id DESC LIMIT 51 OFFSET ?""",
+        files = db.execute("""SELECT f.id,f.name,f.output_name,f.state,f.error,f.processing_note,
+                              datetime(f.updated,'unixepoch') AS changed, m.state AS meeting_state,
+                              m.error AS meeting_error
+                              FROM watch_files f LEFT JOIN meeting_outputs m ON m.watch_id=f.id AND m.stamp=f.stamp
+                              WHERE f.rule_id=? AND (?='' OR f.state=?)
+                              AND instr(casefold(f.name || ' ' || f.output_name),?)>0
+                              ORDER BY f.updated DESC,f.id DESC LIMIT 51 OFFSET ?""",
                            (rule_id,file_state,file_state,file_query.casefold(),(file_page-1)*50)).fetchall()
     choice_query = request.args.get("resource_q", "").strip()[:256]
     rows = resource_rows(choice_query)

@@ -8,7 +8,7 @@ import threading
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
-from app import create_app
+from app import create_app, meeting_store
 from app.db import get_db
 
 
@@ -115,12 +115,26 @@ def check_results(app, page, origin, batch, record):
     with app.app_context():
         db = get_db()
         db.execute("UPDATE transcripts SET status='done',body='Учебная стенограмма' WHERE id='example'")
+        meeting_store.enqueue(db, transcript_id="example", transcript="Учебная стенограмма")
         db.commit()
     field = page.get_by_label("Текст записи")
     expect(field).to_have_value("Учебная стенограмма", timeout=10000)
     expect(back).to_be_focused()
     field.fill("Учебная правка")
     expect(page.get_by_role("button", name="Сохранить правки")).to_be_enabled()
+    expect(page.get_by_text("Протокол в очереди", exact=True)).to_be_visible()
+    field.focus()
+    with app.app_context(), get_db() as db:
+        db.execute("UPDATE meeting_outputs SET state='done',protocol_html=? WHERE transcript_id='example'",
+                   ("<h1>Учебный протокол</h1>",))
+    protocol = page.get_by_role("link", name="Скачать протокол (HTML)")
+    expect(protocol).to_be_visible()
+    expect(page.get_by_role("link", name="Скачать карту встречи (HTML)")).to_be_hidden()
+    expect(field).to_be_focused()
+    with page.expect_download() as download:
+        protocol.click()
+    assert download.value.suggested_filename == "meeting-protocol.html"
+    expect(field).to_have_value("Учебная правка")
     with page.expect_event("dialog") as prompt:
         page.evaluate("setTimeout(() => location.reload(), 0)")
     assert prompt.value.type == "beforeunload"

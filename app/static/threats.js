@@ -84,7 +84,8 @@ if (generateForm || archiveLink) {
     if (archiveLink && requested > Date.now() - 300000) archiveLink.click();
     if (generateForm) {
       const button = generateForm.querySelector('button');
-      button.textContent = 'Сформировать и скачать ZIP';
+      const label = archiveLink ? button.textContent : 'Сформировать и скачать ZIP';
+      button.textContent = label;
       generateForm.addEventListener('submit', () => {
         sessionStorage.setItem(marker, String(Date.now()));
         button.disabled = true;
@@ -93,7 +94,7 @@ if (generateForm || archiveLink) {
       window.addEventListener('pageshow', event => {
         if (event.persisted) {
           button.disabled = false;
-          button.textContent = 'Сформировать и скачать ZIP';
+          button.textContent = label;
         }
       });
     }

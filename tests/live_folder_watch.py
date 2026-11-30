@@ -31,7 +31,7 @@ def eventually(check, seconds=180):
 def run(web_image, worker_image, model_volume):
     prefix = "ism-watch-test-" + secrets.token_hex(5)
     web, worker, dc = (prefix + "-" + part for part in ("web", "worker", "dc"))
-    redactor = prefix + "-redactor"
+    redactor, meetings = prefix + "-redactor", prefix + "-meetings"
     data, watch = prefix + "-data", prefix + "-watch"
     fixture_image = "ismanager-ad-fixture:test"
     docker("build", "-q", "-t", fixture_image, str(Path(__file__).parent / "active_directory"))
@@ -67,6 +67,12 @@ def run(web_image, worker_image, model_volume):
                web_image, "python", "-m", "app.redaction_worker", env=env)
         remove("rm", "-f", redactor)
         wait_healthy(redactor)
+        docker("run", "-d", "--name", meetings, "--network", prefix, "--cap-drop", "ALL", "-e", "SECRET_KEY",
+               "-v", data + ":/data", "-v", watch + ":/watch",
+               "--health-cmd", "python -m app.meeting_worker health", "--health-interval", "3s",
+               web_image, "python", "-m", "app.meeting_worker", env=env)
+        remove("rm", "-f", meetings)
+        wait_healthy(meetings)
         docker("exec", worker, "mkdir", "-p", "/watch/incoming")
         docker("cp", str(SAMPLE), worker + ":/tmp/sample.ogg")
         origin = f"http://127.0.0.1:{published_port(web)}"
@@ -105,7 +111,15 @@ def run(web_image, worker_image, model_volume):
 
         local_result = "/watch/incoming/Тексты IS Manager/Встреча.txt"
         smb_result = "/srv/watch-output/exports/Разговор.txt"
+        local_stem, smb_stem = local_result.removesuffix(".txt"), smb_result.removesuffix(".txt")
         docker("exec", worker, "cp", "/tmp/sample.ogg", "/watch/incoming/Встреча.ogg")
+        eventually(lambda: exists(worker, local_stem + ".Протокол.html"))
+        assert not exists(worker, local_stem + ".Карта встречи.html")
+        docker("exec", web, "python", "-c", """
+import sqlite3
+with sqlite3.connect('/data/ismanager.sqlite3') as db:
+    db.execute('UPDATE meeting_settings SET map_enabled=1 WHERE id=1')
+""")
         docker("cp", str(SAMPLE), dc + ":/srv/watch-input/Разговор.ogg")
         eventually(lambda: exists(worker, local_result) and exists(dc, smb_result))
         for service, path in ((worker, local_result), (dc, smb_result)):
@@ -114,12 +128,18 @@ def run(web_image, worker_image, model_volume):
             stamps = re.findall(r"\d{2}:\d{2}:\d{2}(?:[.,]\d+)?", content)
             assert len(stamps) >= 2 and stamps[0] != stamps[1], content
         eventually(lambda: not exists(dc, "/srv/watch-input/Разговор.ogg"))
+        eventually(lambda: exists(dc, smb_stem + ".Протокол.html") and exists(dc, smb_stem + ".Карта встречи.html"))
+        for service, path, title in ((worker, local_stem + ".Протокол.html", "Протокол"),
+                                     (dc, smb_stem + ".Протокол.html", "Протокол"),
+                                     (dc, smb_stem + ".Карта встречи.html", "Карта встречи")):
+            html = docker("exec", service, "cat", path)
+            assert html.lower().startswith("<!doctype html>") and title in html
         assert exists(worker, "/watch/incoming/Встреча.ogg")
         original = docker("exec", worker, "cat", local_result)
         docker("exec", worker, "rm", "--", local_result)
         eventually(lambda: exists(worker, local_result))
         assert docker("exec", worker, "cat", local_result) == original
-        print("GigaAM записал оба TXT с тайм-кодами. Удалён только выбранный исходник. Утерянный TXT восстановлен.")
+        print("TXT с тайм-кодами, HTML-протоколы и включаемая карта сохранены. Утерянный TXT восстановлен.")
 
         rule = post("/admin/watches/new", kind="redaction", name="Заявки", input_resource=incoming,
                     input_folder="", output_resource=outgoing, output_folder="safe", enabled="on")

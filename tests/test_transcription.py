@@ -89,6 +89,43 @@ class RecordingTests(unittest.TestCase):
         self.assertNotIn("другого пользователя", first + second)
         self.assertIn("не найдено", self.client.get("/transcription/?q=никаких").text)
 
+    def test_meeting_protocol_and_map_respect_owner_and_readiness(self):
+        page = self.upload()
+        job_id = page.rsplit("/", 1)[1]
+        protocol, meeting_map = page + "/meeting/protocol.html", page + "/meeting/map.html"
+        self.assertEqual(self.client.post(page + "/meeting").status_code, 409)
+        with self.db:
+            self.db.execute("UPDATE meeting_settings SET map_enabled=1")
+        with patch.object(worker, "transcribe", return_value="Обсудили график. Договорились перенести демонстрацию."):
+            self.assertTrue(worker.work(self.db, self.folder, None))
+        self.assertEqual(self.client.get(protocol).status_code, 404)
+        self.assertIn("Протокол в очереди", self.client.get(page).text)
+        self.owner = 2
+        self.assertEqual(self.client.post(page + "/meeting").status_code, 404)
+        self.assertEqual(self.client.get(protocol).status_code, 404)
+        self.assertEqual(self.client.get(meeting_map).status_code, 404)
+        self.assertEqual(self.client.get(page + "/status").status_code, 404)
+        self.owner = 1
+        with self.db:
+            self.db.execute("UPDATE meeting_outputs SET state='failed',error=? WHERE transcript_id=?",
+                            ("Не удалось подготовить документ.", job_id))
+        self.assertIn("Повторить формирование", self.client.get(page).text)
+        self.assertEqual(self.client.post(page + "/meeting").status_code, 302)
+        self.assertEqual(self.client.get(page + "/status").json["meeting"]["state"], "queued")
+        with self.db:
+            self.db.execute("UPDATE meeting_outputs SET state='done',protocol_html=?,map_html=? WHERE transcript_id=?",
+                            ("<h1>Протокол</h1>", "<h1>Карта</h1>", job_id))
+        self.assertTrue(self.client.get(page + "/status").json["meeting"]["has_map"])
+        for path, label in ((protocol, "Протокол"), (meeting_map, "Карта")):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, "text/html")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+            self.assertIn(label, response.text)
+        self.assertEqual(self.client.post(page + "/delete").status_code, 302)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM meeting_outputs WHERE transcript_id=?", (job_id,)).fetchone())
+
     def test_missing_empty_and_oversize_upload_errors(self):
         missing = self.client.post("/transcription/", data={})
         self.assertEqual(missing.status_code, 422)
@@ -175,17 +212,20 @@ class RecordingTests(unittest.TestCase):
         page = response.json["location"]
         assert self.client.get(page + "/status").json["state"] == "queued"
 
-        def inference(path, engine, progress):
+        def inference(path, engine, progress, *, timestamps):
             progress(5, 50)
             state = self.client.get(page + "/status").json
             assert state["state"] == "running" and state["stage"] == "Распознавание русской речи"
             assert state["seconds"] == 5 and state["percent"] == 50
+            timestamps.append("[00:00:00.000 – 00:00:05.000] Результат.\n")
             return "Результат."
 
         with patch.object(worker, "transcribe", side_effect=inference):
             worker.work(self.db, self.folder, None)
         result = self.client.get(page + "/status").json
         assert result["state"] == "done" and result["percent"] == 100 and len(result["events"]) == 4
+        assert result["meeting"]["state"] == "queued"
+        assert self.db.execute("SELECT source FROM meeting_outputs").fetchone()[0].startswith("[00:00:00.000")
         assert "Результат" not in str(result)
         self.owner = 2
         assert self.client.get(page + "/status").status_code == 404

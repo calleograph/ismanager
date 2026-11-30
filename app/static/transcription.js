@@ -99,6 +99,7 @@ if (panel) {
           document.querySelector(".asr-remove").hidden = false;
           document.getElementById("asr-announcement").textContent = job.state === "done" ? "Стенограмма готова." : "Запись не удалось расшифровать.";
           prepareEditor();
+          prepareMeeting();
           return;
         }
         document.querySelector(".asr-remove").hidden = job.state === "running";
@@ -141,3 +142,48 @@ function prepareEditor() {
   markChanges();
 }
 prepareEditor();
+
+function prepareMeeting() {
+  const section = document.querySelector("[data-meeting-url]");
+  if (!section) return;
+  const stage = section.querySelector("[data-meeting-stage]");
+  const error = section.querySelector("[data-meeting-error]");
+  const connection = section.querySelector("[data-meeting-connection]");
+  const downloads = section.querySelector("[data-meeting-downloads]");
+  const requestForm = section.querySelector("[data-meeting-request]");
+
+  const poll = async () => {
+    if (!section.isConnected) return;
+    if (!document.hidden) {
+      try {
+        const response = await fetch(section.dataset.meetingUrl, {cache: "no-store"});
+        if (response.status === 404) {
+          connection.textContent = "Запись больше недоступна. Проверьте её в разделе «Мои записи».";
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const {meeting} = await response.json();
+        if (!meeting) throw new Error();
+        connection.textContent = "";
+        if (stage.textContent !== meeting.stage) stage.textContent = meeting.stage;
+        if (meeting.state === "done") {
+          downloads.hidden = false;
+          downloads.querySelector("[data-meeting-map]").hidden = !meeting.has_map;
+          return;
+        }
+        if (meeting.state === "failed") {
+          error.textContent = meeting.error || "";
+          error.hidden = !meeting.error;
+          requestForm.querySelector("button").textContent = "Повторить формирование";
+          requestForm.hidden = false;
+          return;
+        }
+      } catch {
+        connection.textContent = "Не удалось проверить состояние протокола. Повторяем соединение.";
+      }
+    }
+    setTimeout(poll, 2500);
+  };
+  poll();
+}
+prepareMeeting();

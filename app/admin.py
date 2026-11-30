@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 from ldap3.utils.dn import parse_dn
 
-from . import directory, journal, telemetry, watch_admin
+from . import directory, journal, meeting_store, telemetry, watch_admin
 from .asr_store import model_status
 from .auth import protected, reveal
 from .db import audit, auth_settings, get_db
@@ -92,7 +92,40 @@ def index():
         ORDER BY a.id DESC LIMIT 5""").fetchall()
     data = current_app.config["DATA_DIR"]
     return render_template("admin.html", profiles=profiles, counts=counts, events=events, maintenance=maintenance_status(),
-                           policy=auth_settings(), model_status=model_status(data), system=telemetry.system_info(data))
+                           policy=auth_settings(), model_status=model_status(data), system=telemetry.system_info(data),
+                           meeting=meeting_store.settings(db))
+
+
+@bp.post("/meeting-settings")
+def meeting_settings():
+    from .meeting_protocol import validate_endpoint
+
+    try:
+        endpoint = validate_endpoint(request.form.get("endpoint", "").strip())
+        model = request.form.get("model", "").strip() if endpoint else ""
+        key = request.form.get("api_key", "").strip() if endpoint else ""
+        if endpoint and (not model or len(model) > 256 or any(ord(char) < 32 for char in model)):
+            raise ValueError("Введите имя модели длиной до 256 знаков.")
+        if len(key) > 4096 or any(not 33 <= ord(char) <= 126 for char in key):
+            raise ValueError("Проверьте ключ API. Допустимы печатные латинские символы без пробелов.")
+    except ValueError as exc:
+        flash(str(exc), "error")
+    else:
+        db = get_db()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = meeting_store.settings(db)
+            if key:
+                stored_key = protected(key)
+            elif endpoint and current["endpoint"] == endpoint and "clear_key" not in request.form:
+                stored_key = current["api_key"]
+            else:
+                stored_key = ""
+            db.execute("UPDATE meeting_settings SET map_enabled=?,endpoint=?,model=?,api_key=? WHERE id=1",
+                       (int("map_enabled" in request.form), endpoint, model, stored_key))
+            audit("meetings.settings", g.user["id"])
+        flash("Настройки протоколов сохранены.")
+    return redirect(url_for(".index", meetings=1, _anchor="meetings"))
 
 
 @bp.get("/directories/")

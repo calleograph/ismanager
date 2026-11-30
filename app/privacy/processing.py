@@ -10,7 +10,7 @@ from .guard import MASK
 from .known_values import mask_known_values
 from .secrets import mask_explicit_fields
 
-PROFILES = {"faceless": "Полный · Faceless (максимальная строгость)", "strict": "Строгий · Переговорка", "basic": "Базовый · Переговорка"}
+PROFILES = {"faceless": "Полный (максимальная строгость)", "strict": "Строгий", "basic": "Базовый"}
 
 EMPTY_SOURCE = "Вставьте текст в поле «Исходный текст» или выберите файлы для обезличивания."
 LONG_SOURCE = "В тексте больше 60 000 знаков. Разделите его на части или сохраните в TXT и выберите этот файл."

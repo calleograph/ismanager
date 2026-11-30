@@ -443,9 +443,15 @@ class Directory:
         """For a redacted document the caller retains the source and the verified new text durably.
         Retire its exact previous output without keeping a readable archive in the shared folder.
         """
+        self._publish(name, text, ".txt", previous_sha256, allow_identical, previous_document)
+
+    def publish_html(self, name, text):
+        self._publish(name, text, ".html")
+
+    def _publish(self, name, text, extension, previous_sha256=None, allow_identical=True, previous_document=None):
         _component(name)
         data = text.encode("utf-8")
-        if Path(name).suffix.lower() != ".txt" or len(data) > MAX_TXT:
+        if Path(name).suffix.lower() != extension or len(data) > MAX_TXT:
             raise ValueError("Ожидался текстовый результат допустимого размера.")
         if previous_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", previous_sha256):
             raise ValueError("Некорректная контрольная сумма.")

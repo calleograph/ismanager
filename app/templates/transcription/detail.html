@@ -27,6 +27,7 @@
       <span class="muted" data-pending-edits role="status"></span>
     </form>
     {% if job.revision %}<details><summary>Исходное распознавание</summary><pre>{{ job.original }}</pre></details>{% endif %}
+    {% include "transcription/meeting.html" %}
     {% elif job.status == 'failed' %}
     <h2 data-stage>Не удалось расшифровать запись</h2>
     <p role="alert">{{ job.error }}</p>
@@ -53,7 +54,7 @@
   </section>
   <details class="asr-remove"{% if job.status=='running' %} hidden{% endif %}>
     <summary>Удалить запись</summary>
-    <p>Исходный файл и стенограмма будут удалены.</p>
+    <p>Исходный файл, стенограмма и материалы встречи будут удалены.</p>
     <form action="{{ url_for('.delete', job_id=job.id) }}" method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit">Удалить окончательно</button>

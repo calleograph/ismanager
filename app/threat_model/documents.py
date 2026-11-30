@@ -10,7 +10,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt
+from docx.shared import Cm, Pt, RGBColor, Twips
 from docx.text.paragraph import Paragraph
 
 from . import CAT, CATEGORIES, CONCLUSIONS, CONSEQUENCES, FIELDS, LABELS, assess, commission, profile
@@ -51,35 +51,55 @@ def selected_documents(data):
     ]
 
 
-def table(doc, headings, rows):
+def table(doc, headings, rows, *, widths, size=10, split_rows=False, center=()):
     t = doc.add_table(rows=0, cols=len(headings))
     t.style = "Table Grid"
+    t.autofit = False
+    section = doc.sections[-1]
+    available = section.page_width.twips - section.left_margin.twips - section.right_margin.twips
+    total_weight = sum(widths)
+    column_widths = [round(available * weight / total_weight) for weight in widths]
+    column_widths[-1] += available - sum(column_widths)
+    for column, width in zip(t.columns, column_widths, strict=True):
+        column.width = Twips(width)
+    preferred = t._tbl.tblPr.find(qn("w:tblW"))
+    preferred.set(qn("w:type"), "dxa")
+    preferred.set(qn("w:w"), str(available))
 
     # Reuse the fixed formatting XML instead of rebuilding it for each cell.
     p = Paragraph(OxmlElement("w:p"), t)
-    p.paragraph_format.space_after = Pt(0)
-    p.paragraph_format.line_spacing = 1
+    p.paragraph_format.space_before = Pt(2)
+    p.paragraph_format.space_after = Pt(2)
+    p.paragraph_format.line_spacing = 1.05
     run = p.add_run()
-    run.font.size = Pt(10)
+    run.font.size = Pt(size)
     run.bold = False
     body_format = deepcopy(p._p)
+    p.paragraph_format.keep_with_next = True
     run.bold = True
     header_format = p._p
+    centered_body = deepcopy(body_format)
+    Paragraph(centered_body, t).alignment = WD_ALIGN_PARAGRAPH.CENTER
+    centered_header = deepcopy(header_format)
+    Paragraph(centered_header, t).alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     def add(values, header=False):
         row = t.add_row()
         props = row._tr.get_or_add_trPr()
-        props.append(OxmlElement("w:cantSplit"))
+        if header or not split_rows:
+            props.append(OxmlElement("w:cantSplit"))
         if header:
             props.append(OxmlElement("w:tblHeader"))
-        for cell, value in zip(row.cells, values):
-            paragraph = deepcopy(header_format if header else body_format)
+        regular, centered = (header_format, centered_header) if header else (body_format, centered_body)
+        for index, (cell, value) in enumerate(zip(row.cells, values)):
+            paragraph = deepcopy(centered if index in center else regular)
             paragraph.r_lst[0].text = str(value or "—")
             cell._tc.replace(cell._tc.p_lst[0], paragraph)
 
     add(headings, True)
     for values in rows:
         add(values)
+    return t
 
 
 def setup(title, data):
@@ -90,49 +110,90 @@ def setup(title, data):
     sec = doc.sections[0]
     sec.page_height, sec.page_width = Cm(29.7), Cm(21)
     sec.top_margin, sec.bottom_margin, sec.left_margin, sec.right_margin = Cm(2), Cm(2), Cm(2), Cm(1.5)
-    for name in ("Normal", "Title", "Heading 1", "Heading 2"):
-        font = doc.styles[name].font
+    for name, size, before, after in (
+        ("Normal", 12, 0, 5), ("Title", 16, 12, 6), ("Heading 1", 14, 10, 4),
+        ("Heading 2", 12, 8, 4), ("Caption", 10, 4, 6), ("Footer", 10, 0, 0),
+    ):
+        style = doc.styles[name]
+        font = style.font
         font.name = "Times New Roman"
-        font.size = Pt(12 if name == "Normal" else 14)
+        font.size = Pt(size)
+        font.color.rgb = RGBColor(0, 0, 0)
+        fonts = style.element.rPr.rFonts
+        for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
+            fonts.attrib.pop(qn("w:" + attr), None)
+        for attr in ("eastAsia", "cs"):
+            fonts.set(qn("w:" + attr), font.name)
+        complex_size = style.element.rPr.find(qn("w:szCs"))
+        if complex_size is not None:
+            complex_size.set(qn("w:val"), str(size * 2))
+        spacing = style.paragraph_format
+        spacing.space_before, spacing.space_after = Pt(before), Pt(after)
+        spacing.line_spacing = 1.1
+        spacing.widow_control = True
+    title_style = doc.styles["Title"]
+    title_style.font.bold = True
+    title_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_style.paragraph_format.keep_with_next = True
+    title_style.paragraph_format.keep_together = True
+    for parent, tag in ((title_style.element.pPr, "pBdr"), (title_style.element.rPr, "spacing")):
+        inherited = parent.find(qn("w:" + tag))
+        if inherited is not None:
+            parent.remove(inherited)
+    doc.styles["Caption"].font.bold = False
+    doc.styles["Caption"].paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
     sec.different_first_page_header_footer = True
     footer = sec.footer.paragraphs[0]
-    footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
     field = OxmlElement("w:fldSimple")
     field.set(qn("w:instr"), "PAGE")
     footer._p.append(field)
-    p = doc.add_paragraph(
-        "УТВЕРЖДАЮ\n"
-        + data.get("approverPosition", "")
+    p = doc.add_paragraph()
+    p.add_run("УТВЕРЖДАЮ").bold = True
+    p.add_run(
+        "\n" + data.get("approverPosition", "")
         + "\n"
         + "____________ "
         + data.get("approverFullName", "")
         + "\n«____» ____________ 20____ г."
     )
     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p.paragraph_format.left_indent = Cm(6.5)
+    p.paragraph_format.keep_together = True
+    p.paragraph_format.keep_with_next = True
     doc.add_heading(title, level=0)
-    doc.add_paragraph(data["operatorFullName"])
-    doc.add_paragraph(data["infosystemFullName"])
+    operator = doc.add_paragraph(data["operatorFullName"])
+    operator.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    operator.paragraph_format.keep_with_next = True
+    system = doc.add_paragraph(data["infosystemFullName"])
+    system.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    system.paragraph_format.space_after = Pt(10)
     return doc
 
 
 def signatures(doc, data):
     doc.add_heading("Подписи комиссии", 2)
-    table(
+    members = commission(data)
+    signatures_table = table(
         doc,
         ("Роль", "Должность", "ФИО", "Подпись"),
         (
             ("Председатель" if r == "chairman" else "Член комиссии", pos, name, "____________")
-            for r, pos, name in commission(data)
+            for r, pos, name in members
         ),
+        widths=(3.1, 5.3, 6.1, 3), center=(3,),
     )
+    # A compact commission signs on one page. For larger lists, keep the last pair together.
+    body = signatures_table.rows[1:]
+    for row in (body[:-1] if len(members) <= 8 else body[-2:-1]):
+        for cell in row.cells:
+            cell.paragraphs[0].paragraph_format.keep_with_next = True
 
 
 def values(doc, data, keys):
-    table(
-        doc,
-        ("Характеристика", "Сведения оператора"),
-        ((LABELS[k], format_field(k, data.get(k))) for k in keys if data.get(k) not in ("", None)),
-    )
+    filled = [(LABELS[k], format_field(k, data.get(k))) for k in keys if data.get(k) not in ("", None)]
+    if filled:
+        table(doc, ("Характеристика", "Сведения оператора"), filled, widths=(6, 11.5), split_rows=True)
 
 
 def format_field(key, value):
@@ -203,7 +264,7 @@ def overview(doc, data, result):
     pdn = [(data.get(f"pdnCategory_{i}"), data.get(f"pdnGroup_{i}")) for i in range(1, 4)]
     pdn = [r for r in pdn if any(r)] + list(rows_from(data, "pdnExtra", 2))
     if pdn:
-        table(doc, ("Субъекты", "Состав ПДн"), pdn)
+        table(doc, ("Субъекты", "Состав ПДн"), pdn, widths=(5.5, 12), split_rows=True)
     values(
         doc,
         data,
@@ -217,13 +278,47 @@ def overview(doc, data, result):
     )
 
 
+def contents(doc):
+    headings = [p for p in doc.paragraphs if p.style.name in {"Heading 1", "Heading 2"}]
+    first = headings[0]
+    first.paragraph_format.page_break_before = True
+
+    def field(paragraph, kind):
+        char = OxmlElement("w:fldChar")
+        char.set(qn("w:fldCharType"), kind)
+        paragraph.add_run()._r.append(char)
+
+    # Cache linked headings for readers that do not recalculate Word fields.
+    for index, heading in enumerate(headings, 1):
+        item = first.insert_paragraph_before()
+        if heading.style.name == "Heading 2":
+            item.paragraph_format.left_indent = Cm(0.6)
+        if index == 1:
+            field(item, "begin")
+            instruction = OxmlElement("w:instrText")
+            instruction.set(qn("xml:space"), "preserve")
+            instruction.text = ' TOC \\o "1-2" \\h '
+            item.add_run()._r.append(instruction)
+            field(item, "separate")
+        bookmark = f"ISManagerSection{index}"
+        start, end = OxmlElement("w:bookmarkStart"), OxmlElement("w:bookmarkEnd")
+        start.set(qn("w:name"), bookmark)
+        for node in (start, end):
+            node.set(qn("w:id"), str(index))
+        heading._p.insert(1 if heading._p.pPr is not None else 0, start)
+        heading._p.append(end)
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("w:anchor"), bookmark)
+        link.append(item.add_run(heading.text)._r)
+        item._p.append(link)
+    field(item, "end")
+
+
 def model(doc, data, result, diagram):
-    doc.add_paragraph(" ".join(filter(None, [data.get("approvalCity"), str(date.today().year)])))
-    doc.add_page_break()
-    doc.add_heading("Содержание", 1)
-    toc = OxmlElement("w:fldSimple")
-    toc.set(qn("w:instr"), 'TOC \\o "1-2" \\h')
-    doc.add_paragraph()._p.append(toc)
+    place = doc.add_paragraph(" ".join(filter(None, [data.get("approvalCity"), str(date.today().year)])))
+    place.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    toc_title = doc.add_paragraph("Содержание", style="TOC Heading")
+    toc_title.paragraph_format.page_break_before = True
     update = OxmlElement("w:updateFields")
     update.set(qn("w:val"), "true")
     doc.settings.element.append(update)
@@ -246,13 +341,17 @@ def model(doc, data, result, diagram):
             doc.add_picture(
                 BytesIO(diagram), width=Cm(scale * image.width), height=Cm(scale * image.height)
             )
-        doc.add_paragraph("Схема системы, предоставленная оператором.")
+        picture = doc.paragraphs[-1]
+        picture.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        picture.paragraph_format.keep_with_next = True
+        doc.add_paragraph("Схема системы, предоставленная оператором.", style="Caption")
     doc.add_heading("3. Негативные последствия", 1)
     relevant = data.get("consequences", profile(data)["consequences"])
     table(
         doc,
         ("Код", "Возможное последствие", "Признано актуальным"),
         ((k, v, "Да" if k in relevant else "Нет") for k, v in CONSEQUENCES.items()),
+        widths=(2, 12.5, 3), center=(0, 2),
     )
     doc.add_heading("4. Объекты воздействия", 1)
     levels = {
@@ -280,6 +379,7 @@ def model(doc, data, result, diagram):
             for group, obj in groups.items()
             if obj != "Отсутствуют"
         ),
+        widths=(3.1, 4, 10.4), split_rows=True,
     )
     doc.add_heading("5. Потенциальные нарушители", 1)
     actors = actor_selection(data)
@@ -291,7 +391,7 @@ def model(doc, data, result, diagram):
             if goals:
                 doc.add_paragraph("Цели: " + "; ".join(goals) + ".")
     doc.add_heading("6. Способы реализации угроз", 1)
-    table(doc, ("Код", "Способ"), CAT["methodGroups"].items())
+    table(doc, ("Код", "Способ"), CAT["methodGroups"].items(), widths=(1.8, 15.7), center=(0,))
     doc.add_heading("7. Банк угроз", 1)
     doc.add_paragraph(
         "В приложенной оценке рассмотрены 243 угрозы. Архивные УБИ.218–222 исключены. "
@@ -313,6 +413,7 @@ def model(doc, data, result, diagram):
             )
             for code, r in CAT["bank"].items()
         ),
+        widths=(6, 6.7, 1.8, 3), size=9, center=(2,),
     )
     if data.get("usesAiTechnology"):
         for k in ["operator", "developer"] if data.get("aiTrainedInHouse") else ["operator"]:
@@ -320,7 +421,7 @@ def model(doc, data, result, diagram):
             doc.add_heading(infra["title"], 2)
             for threat in infra["threats"]:
                 doc.add_paragraph(threat)
-            table(doc, ("Код", "Способ реализации"), infra["methods"].items())
+            table(doc, ("Код", "Способ реализации"), infra["methods"].items(), widths=(1.8, 15.7), center=(0,))
     doc.add_heading("8. Актуальные угрозы", 1)
     actual = [k for k, v in result["decisions"].items() if v == "actual"]
     doc.add_paragraph(", ".join(actual) if actual else "Комиссией не выбрано актуальных угроз.")
@@ -342,6 +443,7 @@ def model(doc, data, result, diagram):
             )
             for k, v in CAT["tactics"].items()
         ),
+        widths=(1.4, 5.3, 7, 3.8), center=(0,),
     )
     if data.get("modelScenarios"):
         doc.add_paragraph(data["modelScenarios"])
@@ -361,6 +463,7 @@ def model(doc, data, result, diagram):
         "Комиссия документирует изменённые выводы и передаёт их на утверждение оператору."
     )
     signatures(doc, data)
+    contents(doc)
 
 
 def type_section(doc, data, result):
@@ -415,6 +518,7 @@ def measures(doc, data, result):
             (k, r["title"], data.get("implementations", {}).get(k, ""))
             for k, r in result["measures"].items()
         ),
+        widths=(1.6, 8, 7.9), split_rows=True, center=(0,),
     )
     if result["type"] in (1, 2):
         doc.add_heading("Дополнительные меры для угроз первого и второго типов", 2)
@@ -427,7 +531,8 @@ def measures(doc, data, result):
         "firewall": "Межсетевые экраны",
         "ndvNote": "Контроль НДВ",
     }
-    table(doc, ("Вид", "Требование"), ((labels[k], v) for k, v in result["certified"].items() if v))
+    table(doc, ("Вид", "Требование"), ((labels[k], v) for k, v in result["certified"].items() if v),
+          widths=(6, 11.5))
 
 
 def extended(doc, title, data, result):
@@ -447,6 +552,7 @@ def extended(doc, title, data, result):
                 )
                 for r in CAT["harm"]
             ),
+            widths=(2.5, 11, 4),
         )
         doc.add_paragraph(
             "Установленная степень вреда и обоснование: ____________________________________"
@@ -454,19 +560,21 @@ def extended(doc, title, data, result):
     elif title == EXTENDED[1]:
         overview(doc, data, result)
         table(
-            doc, ("Компонент", "Назначение", "ОС", "Размещение"), rows_from(data, "serverComponents", 4)
+            doc, ("Компонент", "Назначение", "ОС", "Размещение"), rows_from(data, "serverComponents", 4),
+            widths=(3.8, 5, 3.2, 5.5), split_rows=True,
         )
         doc.add_paragraph(f"Установлен УЗ-{result['level']}. " + result["basis"] + ".")
     elif title in EXTENDED[2:5]:
-        field, heads = {
-            EXTENDED[2]: ("accessRoles", ("Роль", "Назначение", "Права", "Ограничения")),
-            EXTENDED[3]: ("authorizedUsers", ("ФИО", "Роль", "Сеть", "Порты", "С", "По")),
-            EXTENDED[4]: ("thirdParties", ("Третье лицо", "Функция", "Данные", "Основание")),
+        field, heads, widths = {
+            EXTENDED[2]: ("accessRoles", ("Роль", "Назначение", "Права", "Ограничения"), (3.4, 4.6, 4.8, 4.7)),
+            EXTENDED[3]: ("authorizedUsers", ("ФИО", "Роль", "Сеть", "Порты", "С", "По"), (4.3, 3.4, 3.4, 1.6, 2.4, 2.4)),
+            EXTENDED[4]: ("thirdParties", ("Третье лицо", "Функция", "Данные", "Основание"), (4.3, 4.3, 4.2, 4.7)),
         }[title]
         doc.add_paragraph(
             "Реестр пересматривается при изменении состава лиц, оснований обработки или предоставленных полномочий."
         )
-        table(doc, heads, rows_from(data, field, len(heads)))
+        table(doc, heads, rows_from(data, field, len(heads)), widths=widths, split_rows=True,
+              size=9 if field == "authorizedUsers" else 10, center=(3, 4, 5) if field == "authorizedUsers" else ())
     elif title == EXTENDED[5]:
         doc.add_paragraph(
             "Комиссия рассмотрела технический паспорт, модель угроз и акт выбора мер защиты. "
@@ -487,6 +595,7 @@ def extended(doc, title, data, result):
             doc,
             ("Проверяемая мера", "Проверка и доказательство", "Результат"),
             ((f"{k}. {r['title']}", "", "") for k, r in result["measures"].items()),
+            widths=(8, 6.3, 3.2),
         )
         doc.add_paragraph(
             "Заключение о достаточности и эффективности мер: ______________________________"
@@ -744,6 +853,7 @@ def optional(doc, title, data):
                 ("Административная", "15", "4", "90", "1", "24"),
                 ("Сервисная", "25", "4", "—", "—", "—"),
             ),
+            widths=(5, 2, 2.8, 2.8, 2.8, 2.1), size=9, center=(1, 2, 3, 4, 5),
         )
     doc.add_heading("Контроль и пересмотр", 1)
     doc.add_paragraph(

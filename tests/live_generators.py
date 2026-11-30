@@ -121,6 +121,7 @@ def check_wizard(page, origin):
     # This saved draft already reached step 2 before importing the workbook.
     for step in range(2, 11):
         if step == 7:
+            page.wait_for_load_state("domcontentloaded")
             page.locator("#threat-search").fill("несуществующая-строка")
             expect(page.locator("#threat-matches")).to_contain_text("Совпадений нет")
             page.locator("#threat-search").fill("УБИ.001")
@@ -130,6 +131,11 @@ def check_wizard(page, origin):
         page.get_by_role("button", name="Сформировать и скачать ZIP").click()
     with ZipFile(package.value.path()) as archive:
         assert archive.namelist() and all(name.endswith(".docx") for name in archive.namelist())
+        names = archive.namelist()
+    with page.expect_download() as regenerated:
+        page.get_by_role("button", name="Сформировать заново").click()
+    with ZipFile(regenerated.value.path()) as archive:
+        assert archive.namelist() == names
     page.goto(origin + "/threats/")
     with page.expect_download() as saved:
         page.get_by_role("link", name="Скачать документы ZIP · Импорт из Excel").click()

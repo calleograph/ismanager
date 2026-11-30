@@ -3,6 +3,7 @@ import json
 import time
 from pathlib import Path
 
+from . import meeting_store
 
 RULE_TABLE = """CREATE TABLE {table} (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
@@ -102,6 +103,7 @@ def init_db(db):
         CREATE INDEX IF NOT EXISTS watch_content ON watch_files(source_sha) WHERE source_sha!='';
     """)
     migrate_rules(db)
+    db.executescript(meeting_store.SCHEMA)
 
 
 def source_path(data_dir, job_id):

@@ -11,7 +11,7 @@ import time
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-from . import watch_storage
+from . import meeting_store, watch_storage
 
 LOG = logging.getLogger("watch")
 INTERVAL = 15
@@ -89,13 +89,16 @@ def output_slot(db, rule, name, version=""):
         index += 1
 
 
-def change(db, item, now, **values):
+def change(db, item, now, *, meeting=False, **values):
     """Ignore stale work if the scanner has discovered a newer version or the rule was removed."""
     values["updated"] = now
     columns = ",".join(key + "=?" for key in values)
     with db:
-        return db.execute(f"UPDATE watch_files SET {columns} WHERE id=? AND stamp=? AND state=?",
-                          (*values.values(), item["id"], item["stamp"], item["state"])).rowcount == 1
+        changed = db.execute(f"UPDATE watch_files SET {columns} WHERE id=? AND stamp=? AND state=?",
+                             (*values.values(), item["id"], item["stamp"], item["state"])).rowcount == 1
+        if changed and meeting:
+            meeting_store.enqueue(db, watch_id=item["id"], stamp=item["stamp"], transcript=item["timed_text"])
+        return changed
 
 
 def reserve_alternate(db, item, rule, now, sha, **values):
@@ -461,7 +464,54 @@ def publish(db, item, rule, secret, root, now):
                     source.delete_source(expected_source, item["source_sha"])
                 except watch_storage.SourceRetainedError:
                     message = "TXT сохранён. Для безопасного удаления исходника недостаточно прав или возможностей ресурса."
-            change(db, item, now, state="done", remove_after=0, publish_intent=0, retry_at=0, error=message)
+            change(db, item, now, meeting=not redact, state="done", remove_after=0,
+                   publish_intent=0, retry_at=0, error=message)
+
+
+def publish_meeting(db, item, protocol_html, map_html, secret, root=None):
+    """Write companions for the exact version of the TXT still owned by this rule."""
+    watch_id, stamp = item["watch_id"], item["stamp"]
+    recording = db.execute("SELECT * FROM watch_files WHERE id=? AND stamp=? AND result_stamp=?",
+                           (watch_id, stamp, stamp)).fetchone()
+    if recording is None:
+        return False
+    rule = current_rule(db, recording["rule_id"])
+    if rule is None or rule["kind"] != "transcription":
+        return False
+    if recording["state"] == "conflict":
+        return False
+    if recording["state"] != "done":
+        raise OSError("Ожидается сохранение актуальной стенограммы.")
+    with storage(db, rule, secret, root) as source:
+        snap = stat_or_none(source, recording["name"])
+        if snap is not None and signature(snap) != stamp:
+            return False
+    name = recording["output_name"]
+    stem = Path(name).stem
+    version = digest(f"{watch_id}:{stamp}")[:12]
+    with storage(db, rule, secret, root, output=True) as destination:
+        saved = destination.stat(name)
+        if signature(saved) != recording["output_stamp"] and digest(destination.read_text(name)) != recording["published_sha"]:
+            return False
+        for kind, html in (("Протокол", protocol_html), ("Карта встречи", map_html)):
+            if html is None:
+                continue
+            if not same_route(rule, current_rule(db, rule["id"])) or not db.execute(
+                "SELECT 1 FROM watch_files WHERE id=? AND stamp=? AND result_stamp=? AND state='done'"
+                " AND output_name=? AND published_sha=?",
+                (watch_id, stamp, stamp, name, recording["published_sha"]),
+            ).fetchone():
+                return False
+            for token in ("", "." + version):
+                suffix = f".{kind}{token}.html"
+                base = stem.encode("utf-8")[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore")
+                try:
+                    destination.publish_html(base + suffix, html)
+                    break
+                except FileExistsError:
+                    if token:
+                        raise
+    return True
 
 
 def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcription"):

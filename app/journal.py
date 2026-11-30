@@ -20,6 +20,7 @@ EVENTS = {
     "maintenance.check": "Запрошена проверка обновлений",
     "maintenance.rollback": "Запрошен откат версии",
     "maintenance.update": "Запрошено обновление",
+    "meetings.settings": "Настройки протоколов и карт изменены",
     "password.changed": "Пароль изменён",
     "sessions.revoked": "Сеансы завершены",
     "storage.saved": "Ресурс хранения сохранён",

@@ -45,7 +45,11 @@
     {% endfor %}
     {% block content %}{% endblock %}
   </main>
-  <footer><a href="https://github.com/calleograph/ismanager/wiki">Руководство IS Manager</a><span>v{{ config.VERSION }}</span></footer>
+  <footer>
+    <a href="https://github.com/calleograph/ismanager/wiki">Руководство IS Manager</a>
+    <span>v{{ config.VERSION }}</span>
+    <span>© 2026 IS Manager · Дизайн и разработка <a href="https://calleograph.ru/">@calleograph</a></span>
+  </footer>
 </div>
 <script src="{{ url_for('static',filename='app.js') }}" defer></script>{% block scripts %}{% endblock %}
 </body>

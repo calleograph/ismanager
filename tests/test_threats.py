@@ -6,6 +6,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from flask import Flask, g
 from jinja2 import ChoiceLoader, DictLoader, FileSystemLoader
 from openpyxl import load_workbook
@@ -237,8 +238,18 @@ class ThreatWorkflow(unittest.TestCase):
             self.assertTrue(all(doc.tables or len(doc.paragraphs) > 6 for doc in docs))
             model = docs[0]
             self.assertIn(CAT["ai"]["developer"]["title"], [p.text for p in model.paragraphs])
-            self.assertTrue(any(len(t.rows) == 244 for t in model.tables))
+            bank = next(t for t in model.tables if len(t.rows) == 244)
+            self.assertFalse(bank.autofit)
+            self.assertGreater(bank.columns[1].width, 3 * bank.columns[2].width)
+            self.assertEqual(bank.rows[1].cells[0].paragraphs[0].runs[0].font.size.pt, 9)
+            self.assertEqual(len(bank.rows[0]._tr.xpath("w:trPr/w:tblHeader")), 1)
+            self.assertTrue(any('TOC' in field.text for field in model.element.xpath(".//w:instrText")))
+            self.assertTrue(model.element.xpath(".//w:hyperlink[@w:anchor='ISManagerSection1']"))
+            self.assertEqual(model.styles["Normal"].font.size.pt, 12)
+            self.assertEqual(model.styles["Title"].paragraph_format.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+            self.assertFalse(model.styles["Title"].element.xpath(".//w:pBdr"))
             self.assertTrue(any("УЗ-4" in p.text for p in docs[1].paragraphs))
+        self.assertIn("Сформировать заново", self.client.get(base + "11").text)
         self.owner = 2
         for resource in ("1", "11", "documents.zip", "questionnaire.xlsx"):
             self.assertEqual(self.client.get(base + resource).status_code, 404)

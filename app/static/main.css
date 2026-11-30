@@ -67,7 +67,7 @@ button:disabled { cursor: not-allowed; opacity: .65 }
 .row { justify-content: space-between }
 main { flex: 1; min-width: 0; padding-block: clamp(20px,2.6vw,38px) 32px; overflow-wrap: anywhere }
 main:focus { outline: none }
-footer { display: flex; justify-content: space-between; padding-block: 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line) }
+footer { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: space-between; padding-block: 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line) }
 h1, h2, h3, h4 { font-family: Manrope,Inter,sans-serif; line-height: 1.2; letter-spacing: -.032em }
 h1 { margin: 0 0 22px; font-size: clamp(27px,2.5vw,36px); font-weight: 790 }
 h2 { margin: 0 0 14px; font-size: clamp(19px,1.6vw,23px); font-weight: 740 }

@@ -26,7 +26,7 @@
   </fieldset>
   <details class="folder-destination"{% if data.output_resource or data.output_folder or error %} open{% endif %}>
     <summary>Папка для результата{% if not data.output_resource %} · {{ 'Обезличено IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}{% endif %}</summary>
-    <fieldset class="folder-fields"><legend>Куда сохранять тексты</legend>
+    <fieldset class="folder-fields"><legend>Куда сохранять результаты</legend>
     {% if large %}<div class="resource-search" data-resource-options="{{ url_for('admin.storage_options') }}" data-for="output_resource" hidden><label>Поиск выходного ресурса<input type="search" maxlength="256" autocomplete="off" placeholder="Название, папка или сервер"></label><small role="status">Показаны первые 50 ресурсов. Введите часть названия для поиска.</small></div>{% endif %}
     <label>Выходной ресурс<select name="output_resource"><option value="">Папка «{{ 'Обезличено IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}» внутри входной папки</option>
       {% for option in choices %}<option value="{{ option.id }}" {{ 'selected' if data.output_resource|int == option.id }}>{{ option.name }}</option>{% endfor %}
@@ -68,6 +68,8 @@
     <tr><td>{{ f.changed }}</td><td data-label="Исходный файл">{{ f.name }}</td><td data-label="Состояние">{{ states.get(f.state, f.state) }}
       {% if f.error %}<p>{{ f.error }}</p>{% endif %}
       {% if f.state=='done' and f.processing_note %}<p>{{ f.processing_note }}</p>{% endif %}
+      {% if f.meeting_state %}<p>{{ {'queued':'Протокол в очереди','running':'Формируется протокол','done':'Протокол сохранён рядом с TXT','failed':'Не удалось подготовить протокол'}.get(f.meeting_state, 'Подготовка протокола') }}</p>
+      {% if f.meeting_error %}<p>{{ f.meeting_error }}</p>{% endif %}{% endif %}
       {% if f.state == 'failed' %}<form method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ f.id }}">
         <button class="secondary" name="action" value="retry">Повторить обработку</button>

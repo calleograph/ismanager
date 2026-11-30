@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,6 +94,50 @@ class FolderWatchTests(unittest.TestCase):
         self.assertEqual(self.txt.read_text(), "Ручная редакция")
         self.assertIn("три", (self.output / self.item()["output_name"]).read_text())
         self.assertEqual(self.transcribed, ["один", "два", "три"])
+
+    def test_protocol_queues_with_txt_and_publishes_html_without_overwriting_another_file(self):
+        self.recording.write_text("Обсудили сроки. Договорились завтра проверить результат.")
+        self.scan()
+        self.scan()
+        self.assertTrue(self.step())
+        with patch("app.meeting_store.enqueue", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.step()
+        self.assertEqual(self.item()["state"], "publishing")
+        self.drain()
+        recorded = self.item()
+        job = self.db.execute("SELECT watch_id,stamp,state FROM meeting_outputs").fetchone()
+        self.assertEqual(tuple(job), (recorded["id"], recorded["stamp"], "queued"))
+
+        protected = self.output / "Запись.Протокол.html"
+        protected.write_text("Внешний документ")
+        protocol = "<!doctype html><title>Протокол</title>"
+        meeting_map = "<!doctype html><title>Карта встречи</title>"
+        self.assertTrue(watch.publish_meeting(self.db, job, protocol, meeting_map, "", self.root))
+        self.assertTrue(watch.publish_meeting(self.db, job, protocol, meeting_map, "", self.root))
+        [alternative] = list(self.output.glob("Запись.Протокол.*.html"))
+        self.assertEqual(alternative.read_text(), protocol)
+        self.assertEqual((self.output / "Запись.Карта встречи.html").read_text(), meeting_map)
+        self.assertEqual(protected.read_text(), "Внешний документ")
+        self.assertIn("Обсудили сроки", self.txt.read_text())
+
+        self.recording.write_text("Новая версия исходной записи")
+        self.assertFalse(watch.publish_meeting(self.db, job, "Устаревший протокол", None, "", self.root))
+        self.assertEqual(alternative.read_text(), protocol)
+
+    def test_meeting_publication_accepts_removed_original_and_optional_map(self):
+        self.remove_option(True)
+        self.recording.write_text("Договорились проверить результат.")
+        self.scan()
+        self.scan()
+        self.drain()
+        self.assertFalse(self.recording.exists())
+        job = self.db.execute("SELECT watch_id,stamp FROM meeting_outputs").fetchone()
+        self.assertTrue(watch.publish_meeting(self.db, job, "<title>Протокол</title>", None, "", self.root))
+        self.assertEqual([p.name for p in self.output.glob("*.html")], ["Запись.Протокол.html"])
+        with self.db:
+            self.db.execute("UPDATE watch_rules SET enabled=0")
+        self.assertFalse(watch.publish_meeting(self.db, job, "<title>Новый протокол</title>", None, "", self.root))
 
     def test_foreign_txt_skipped_without_source_deletion_and_missing_triggers_asr(self):
         self.remove_option(True)

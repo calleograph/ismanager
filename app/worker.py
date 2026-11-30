@@ -164,7 +164,7 @@ def timestamp(samples):
     return f"{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
 
 
-def transcribe(path, engine, progress, *, timed=False):
+def transcribe(path, engine, progress, *, timed=False, timestamps=None):
     import numpy as np
     import torch
     from silero_vad import get_speech_timestamps
@@ -204,9 +204,10 @@ def transcribe(path, engine, progress, *, timed=False):
             if result:
                 gap = (consumed + start - previous_end) / RATE if previous_end is not None else 0
                 separator = "\n\n" if gap >= 2 else " "
-                if timed:
-                    lines.append(f"[{timestamp(consumed + start)} – {timestamp(consumed + end)}] {result}\n")
-                else:
+                if timed or timestamps is not None:
+                    line = f"[{timestamp(consumed + start)} – {timestamp(consumed + end)}] {result}\n"
+                    (lines if timed else timestamps).append(line)
+                if not timed:
                     lines.append((separator if lines else "") + result)
                 previous_end = consumed + end
         consumed += cut
@@ -241,6 +242,8 @@ def recover(db):
 
 
 def work(db, data_dir, engine):
+    from . import meeting_store
+
     with db:
         item = claim(db)
     if item is None:
@@ -254,7 +257,8 @@ def work(db, data_dir, engine):
         status(data_dir, "GigaAM обрабатывает запись", True)
 
     try:
-        text = transcribe(source_path(data_dir, job_id), engine, progress)
+        timestamps = []
+        text = transcribe(source_path(data_dir, job_id), engine, progress, timestamps=timestamps)
     except sqlite3.OperationalError:
         raise
     except Exception as exc:
@@ -266,6 +270,7 @@ def work(db, data_dir, engine):
         with db:
             db.execute("UPDATE transcripts SET status='done',finished_at=unixepoch(),progress=100,original=?,body=? WHERE id=?",
                        (text, text, job_id))
+            meeting_store.enqueue(db, transcript_id=job_id, transcript="".join(timestamps) or text)
     return True
 
 

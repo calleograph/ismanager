@@ -10,6 +10,7 @@ from flask import (
 )
 from werkzeug.exceptions import RequestEntityTooLarge
 
+from . import meeting_store
 from .asr_store import init_db, model_status, source_path
 from .db import get_db
 from .personal_history import history_page
@@ -18,6 +19,13 @@ from .telemetry import public_counters, worker_info
 bp = Blueprint("transcription", __name__, url_prefix="/transcription")
 STATUS = {"queued": "В очереди", "running": "Идёт распознавание",
           "done": "Готово", "failed": "Ошибка"}
+MEETING_STATUS = {
+    "queued": "Протокол в очереди",
+    "running": "Формируем протокол",
+    "done": "Протокол готов",
+    "failed": "Не удалось сформировать протокол",
+}
+MEETING_FILES = {"protocol": "meeting-protocol.html", "map": "meeting-map.html"}
 MAX_UPLOAD = 512 * 1024 * 1024
 MAX_TEXT = 2_000_000
 UPLOAD_ERRORS = {
@@ -96,8 +104,21 @@ def index():
 
 @bp.get("/<job_id>")
 def detail(job_id):
-    job = _job(job_id)
-    return render_template("transcription/detail.html", job=job, status=STATUS, report=job_report(job))
+    return render_detail(_job(job_id))
+
+
+def meeting_report(job_id):
+    item = meeting_store.find(get_db(), job_id)
+    if item is None:
+        return None
+    return dict(state=item["state"], stage=MEETING_STATUS[item["state"]], error=item["error"],
+                has_map=bool(item["has_map"]))
+
+
+def render_detail(job, **context):
+    meeting = meeting_report(job["id"]) if job["status"] == "done" else None
+    return render_template("transcription/detail.html", job=job, status=STATUS, report=job_report(job),
+                           meeting=meeting, **context)
 
 
 def job_report(job):
@@ -125,7 +146,32 @@ def job_status(job_id):
                               FROM transcripts WHERE id=? AND owner=?""", (job_id, g.user["id"])).fetchone()
     if row is None:
         abort(404)
-    return job_report(row)
+    report = job_report(row)
+    if row["status"] == "done":
+        report["meeting"] = meeting_report(job_id)
+    return report
+
+
+@bp.post("/<job_id>/meeting")
+def request_meeting(job_id):
+    if _job(job_id)["status"] != "done":
+        abort(409, "Дождитесь готовности стенограммы.")
+    db = get_db()
+    with db:
+        meeting_store.request(db, job_id)
+    return redirect(url_for(".detail", job_id=job_id, _anchor="asr-meeting"))
+
+
+@bp.get("/<job_id>/meeting/<kind>.html")
+def export_meeting(job_id, kind):
+    if kind not in MEETING_FILES or _job(job_id)["status"] != "done":
+        abort(404)
+    document = meeting_store.download(get_db(), job_id, kind)
+    if not document:
+        abort(404)
+    return Response(document, mimetype="text/html",
+                    headers={"Content-Disposition": f'attachment; filename="{MEETING_FILES[kind]}"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @bp.post("/<job_id>/retry")
@@ -151,8 +197,7 @@ def save(job_id):
     if not body or len(body) > MAX_TEXT:
         error = ("Введите текст стенограммы и нажмите «Сохранить правки»." if not body else
                  "В стенограмме больше 2 млн знаков. Сократите текст и сохраните правки ещё раз.")
-        return render_template("transcription/detail.html", job=job, report=job_report(job),
-                               edited_body=submitted, edit_error=error), 422
+        return render_detail(job, edited_body=submitted, edit_error=error), 422
     db = get_db()
     with db:
         changed = db.execute("UPDATE transcripts SET body=?,revision=revision+1 "
@@ -160,8 +205,7 @@ def save(job_id):
                              (body, job_id, g.user["id"], request.form.get("revision", type=int))).rowcount
     if not changed:
         current = _job(job_id)
-        return render_template("transcription/detail.html", job=current, report=job_report(current),
-                               conflict_body=submitted), 409
+        return render_detail(current, conflict_body=submitted), 409
     flash("Правки сохранены.", "success")
     return redirect(url_for(".detail", job_id=job_id))
 
