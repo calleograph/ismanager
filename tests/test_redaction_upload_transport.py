@@ -40,7 +40,7 @@ def test_missing_and_stale_upload_tokens_reject_before_processing(browser, monke
                         headers={"X-CSRF-Token": old_token, "Accept": "application/json"})
     assert stale.status_code == 400
     assert stale.headers["X-IS-Error"] == "request"
-    assert "выберите файлы ещё раз" in stale.json["error"]
+    assert "выберите файлы и повторите отправку" in stale.json["error"]
     with app.app_context():
         assert not get_db().execute("SELECT 1 FROM sqlite_schema WHERE name='redactions'").fetchone()
 
