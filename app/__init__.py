@@ -160,8 +160,8 @@ def create_app(config=None):
                 FROM (SELECT id,filename,created FROM transcripts WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
             UNION ALL SELECT 'redaction', id, 'Обезличивание №' || id, created, NULL
                 FROM (SELECT id,created FROM redactions WHERE user_id=:owner ORDER BY created DESC,id DESC LIMIT 6)
-            UNION ALL SELECT 'batch', id, 'Пакет № ' || id, created, NULL
-                FROM (SELECT id,created FROM redaction_batches WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
+            UNION ALL SELECT 'batch', id, (CASE WHEN single_file THEN 'Файл № ' ELSE 'Пакет № ' END) || id, created, NULL
+                FROM (SELECT id,created,single_file FROM redaction_batches WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
             UNION ALL SELECT 'threat', id, name, updated, stage
                 FROM (SELECT id,name,updated,stage FROM threat_models WHERE owner=:owner ORDER BY updated DESC,id DESC LIMIT 6)
             ORDER BY stamp DESC, kind, id DESC LIMIT 6

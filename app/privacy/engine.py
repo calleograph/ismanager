@@ -238,7 +238,7 @@ class Anonymizer:
         self._counts: Counter = Counter()
         self._aliases: dict[int, str] = {}
         self._cyr: dict[tuple[int, int], str] = {}          # имя латиницей/прописными → кириллическая запись для разбора
-        self._seen: list[nm.NameParts] = []                 # подтверждённые лица сессии: повторное упоминание одной фамилией узнаётся
+        self._seen: dict[tuple[str, ...], nm.NameParts] = {} # подтверждённые лица сессии: повторное упоминание одной фамилией узнаётся
         self._why: dict[tuple[int, int], str] = {}          # основание, по которому кандидат признан человеком (для лаборатории)
         self._rejected: list[dict] = []                     # спорные кандидаты последней обработки: остались текстом (для лаборатории)
         self._orgs: list[Found] = []
@@ -401,11 +401,11 @@ class Anonymizer:
             else:
                 singles.append((s, e, words[0], parts))
                 continue
-            self._seen.append(parts)
+            self._seen[(*parts.key_parts(), parts.initials, parts.gender)] = parts
             self._why[(s, e)] = why
             out.append(Found(s, e, "person", "ner"))
         for s, e, w, parts in singles:                            # 2. одно слово
-            if self.roster.known(parts) is not None or any(nm.same_person(x, parts) for x in self._seen):
+            if self.roster.known(parts) is not None or any(nm.same_person(x, parts) for x in self._seen.values()):
                 why = "повторное упоминание подтверждённого лица"
             elif w[:1].islower():
                 if not (nm.name_is_top(w) and nm.name_score(w) >= 0.25 and nm.other_score(w) < 0.25):
@@ -421,7 +421,7 @@ class Anonymizer:
             else:
                 self._reject(text, s, e, "в начале реплики или предложения: слово чаще обычное, чем имя" if _sentence_start(text, s) else "слабые признаки имени")
                 continue
-            self._seen.append(parts)
+            self._seen[(*parts.key_parts(), parts.initials, parts.gender)] = parts
             self._why[(s, e)] = why
             out.append(Found(s, e, "person", "ner"))
         return out
@@ -496,14 +496,17 @@ class Anonymizer:
             local = text[f.start:f.end].split("@")[0].strip() if f.category == "email" else ""
             if len(local) >= 5 and re.fullmatch(r"[A-Za-z0-9._-]+", local) and re.search(r"[._\d]", local):
                 values.setdefault(local, "login")
-        for v, cat in list(values.items()):
-            if cat == "login":                   # значение после известного логина в паре через двоеточие или косую черту
-                for m in re.finditer(re.escape(v) + r"\s*[:/]\s*(?P<p>(?=\S*\d)(?=\S*[A-Za-z])[^\s|,;]{6,64})", text):
-                    if claim(m.start("p"), m.end("p")):
-                        out.append((Found(m.start("p"), m.end("p"), "secret", "password_after_login"), ""))
+        if ":" in text or "/" in text:
+            for v, cat in values.items():
+                if cat == "login":               # значение после известного логина в паре через двоеточие или косую черту
+                    for m in re.finditer(re.escape(v) + r"\s*[:/]\s*(?P<p>(?=\S*\d)(?=\S*[A-Za-z])[^\s|,;]{6,64})", text):
+                        if claim(m.start("p"), m.end("p")):
+                            out.append((Found(m.start("p"), m.end("p"), "secret", "password_after_login"), ""))
         for v, cat in sorted(values.items(), key=lambda x: -len(x[0])):
             if len(v.strip()) < 4 or v.isalpha() and len(v) < 6:
                 continue
+            if text.count(v) < 2:
+                continue                         # Единственное вхождение уже занято исходной находкой.
             rx = re.compile(("(?<![\\w])" if v[0].isalnum() else "") + re.escape(v) + ("(?![\\w])" if v[-1].isalnum() else ""))
             for m in rx.finditer(text):
                 if claim(m.start(), m.end()):

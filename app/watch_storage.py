@@ -15,6 +15,7 @@ import stat as mode
 
 MAX_AUDIO = 512 * 1024 * 1024
 MAX_TXT = 8_000_000
+MAX_REDACTED_TXT = 128 * 1024**2
 MEDIA_EXTENSIONS = frozenset(
     ".aac .ac3 .aif .aiff .alac .amr .ape .avi .caf .dv .flac .flv .m2ts .m4a .m4b .m4v .mka .mkv "
     ".mov .mp2 .mp3 .mp4 .mpeg .mpg .mts .oga .ogg .ogv .opus .ts .vob .wav .webm .wma .wmv .3gp .3g2".split()
@@ -342,8 +343,9 @@ class _SMB:
 
 
 class Directory:
-    def __init__(self, backend):
+    def __init__(self, backend, text_limit):
         self._io = backend
+        self._text_limit = text_limit
 
     def identity(self):
         if isinstance(self._io, _Local):
@@ -403,23 +405,24 @@ class Directory:
 
     def read_text(self, name):
         snap = self.stat(name)
-        if Path(name).suffix.lower() != ".txt" or snap.size > MAX_TXT:
+        if Path(name).suffix.lower() != ".txt" or snap.size > self._text_limit:
             raise ValueError("Ожидался текстовый файл допустимого размера.")
         with self._io.open(name) as stream:
-            data = stream.read(MAX_TXT + 1)
-        if len(data) > MAX_TXT:
+            data = stream.read(self._text_limit + 1)
+        if len(data) > self._text_limit:
             raise ValueError("Текстовый файл слишком большой.")
         return data.decode("utf-8")
 
-    def _output_hash(self, name):
+    def output_hash(self, name):
         try:
             snap = self.stat(name)
         except ValueError:
             raise FileExistsError("На месте результата уже есть другой объект.") from None
-        if snap.size > MAX_TXT:
+        limit = self._text_limit if Path(name).suffix.lower() == ".txt" else MAX_TXT
+        if snap.size > limit:
             raise FileExistsError("На месте результата уже есть другой файл.")
         with self._io.open(name) as stream:
-            return _hash_stream(stream, MAX_TXT)[0]
+            return _hash_stream(stream, limit)[0]
 
     @contextmanager
     def _guard_previous_text(self, name):
@@ -443,25 +446,32 @@ class Directory:
         """For a redacted document the caller retains the source and the verified new text durably.
         Retire its exact previous output without keeping a readable archive in the shared folder.
         """
-        self._publish(name, text, ".txt", previous_sha256, allow_identical, previous_document)
+        return self._publish(name, text, ".txt", previous_sha256, allow_identical, previous_document)
 
     def publish_html(self, name, text):
         self._publish(name, text, ".html")
 
     def _publish(self, name, text, extension, previous_sha256=None, allow_identical=True, previous_document=None):
         _component(name)
-        data = text.encode("utf-8")
-        if Path(name).suffix.lower() != extension or len(data) > MAX_TXT:
+        limit = self._text_limit if extension == ".txt" else MAX_TXT
+        if Path(name).suffix.lower() != extension or len(text) > limit:
             raise ValueError("Ожидался текстовый результат допустимого размера.")
         if previous_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", previous_sha256):
             raise ValueError("Некорректная контрольная сумма.")
         if previous_document is not None and (previous_document.name != name or not previous_sha256):
             raise ValueError("Требуется сохранённый снимок и контрольная сумма прежнего результата.")
-        current_sha = hashlib.sha256(data).hexdigest()
         tmp = ".ismanager-" + secrets.token_hex(16) + ".part"
+        checksum = hashlib.sha256()
+        size = 0
         with self._io.open(tmp, write=True) as out:
             try:
-                out.write(data)
+                for offset in range(0, len(text), 262144):
+                    chunk = text[offset:offset + 262144].encode("utf-8")
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("Ожидался текстовый результат допустимого размера.")
+                    checksum.update(chunk)
+                    out.write(chunk)
                 out.flush()
                 if isinstance(self._io, _Local):
                     os.fsync(out.fileno())
@@ -473,13 +483,14 @@ class Directory:
                 out.close()
                 self._io.unlink(tmp)
                 raise
+        current_sha = checksum.hexdigest()
         try:
             if previous_document is not None:
                 # SQLite holds the verified new text and the flushed replacement is ready.
                 # POSIX captures the old inode privately; SMB disposes the verified handle.
                 # Repeat the same retirement after a crash, including after a lost reply.
                 try:
-                    identical = previous_sha256 == current_sha and self._output_hash(name) == current_sha
+                    identical = previous_sha256 == current_sha and self.output_hash(name) == current_sha
                 except FileNotFoundError:
                     identical = False
                 if not identical:
@@ -491,24 +502,24 @@ class Directory:
                             raise
                         # When the last rename succeeded but its reply was lost, the old
                         # snapshot no longer matches. Only adopt the exact intended text.
-                        if not allow_identical or self._output_hash(name) != current_sha:
+                        if not allow_identical or self.output_hash(name) != current_sha:
                             raise FileExistsError("Прежний результат изменён или занят.") from error
             try:
                 self._io.move(tmp, name)
-                return
+                return current_sha
             except FileExistsError:
-                old = self._output_hash(name)
+                old = self.output_hash(name)
             if old == current_sha and allow_identical:
                 if isinstance(self._io, _Local):
                     os.fsync(self._io.fd)
-                return
+                return current_sha
             if old != previous_sha256 or previous_document is not None:
                 raise FileExistsError("На месте результата уже есть другой файл.")
             backup = _backup_name(name, f"previous-{old[:12]}-{secrets.token_hex(5)}.txt")
             with self._guard_previous_text(name) as guarded:
                 self._io.move(name, backup)
                 try:
-                    if self._output_hash(backup) != old:
+                    if self.output_hash(backup) != old:
                         raise FileExistsError("Текст был изменён другим пользователем.")
                     if isinstance(self._io, _Local):
                         try:
@@ -522,6 +533,7 @@ class Directory:
                     except FileExistsError:
                         pass  # Another writer owns the name. The previous version remains visible.
                     raise
+            return current_sha
         finally:
             try:
                 self._io.unlink(tmp)
@@ -543,7 +555,7 @@ class Directory:
 
 
 @contextmanager
-def open_storage(resource, secret_key, watch_root=None, *, folder="", create=False):
+def open_storage(resource, secret_key, watch_root=None, *, folder="", create=False, text_limit=MAX_TXT):
     cfg = validate_resource(resource, watch_root)
     parts = [part for path in (cfg["path"], relative_folder(folder)) for part in path.split("/") if part]
     if cfg["kind"] == "local":
@@ -559,7 +571,7 @@ def open_storage(resource, secret_key, watch_root=None, *, folder="", create=Fal
                 child = os.open(part, DIR_FLAGS, dir_fd=fd)
                 os.close(fd)
                 fd = child
-            yield Directory(_Local(fd))
+            yield Directory(_Local(fd), text_limit)
         finally:
             os.close(fd)
         return
@@ -595,7 +607,7 @@ def open_storage(resource, secret_key, watch_root=None, *, folder="", create=Fal
                 st = smbclient.stat(unc, follow_symlinks=False, **options)
                 if not mode.S_ISDIR(st.st_mode) or st.st_file_attributes & 0x400:
                     raise ValueError("Ожидался каталог SMB без точки повторной обработки.")
-            directory = Directory(_SMB(unc, options, session.connection.server_guid))
+            directory = Directory(_SMB(unc, options, session.connection.server_guid), text_limit)
         with _smb_errors():
             yield directory
     finally:

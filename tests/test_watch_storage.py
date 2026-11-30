@@ -147,6 +147,25 @@ def test_redacted_publication_retires_only_its_own_snapshot(tmp_path, monkeypatc
         assert (tmp_path / name).read_text() == "independent document"
 
 
+def test_large_verified_output_is_written_and_checked_by_bytes(tmp_path):
+    resource = {"kind": "local", "path": ""}
+    text = "заявка\t[секрет удалён]\n" * 205_000
+    expected = digest(text.encode())
+    with ws.open_storage(resource, "", tmp_path, text_limit=ws.MAX_REDACTED_TXT) as store:
+        assert store.publish_text("result.txt", text) == expected
+        assert store.output_hash("result.txt") == expected
+        assert store.stat("result.txt").size > ws.MAX_TXT
+        assert store.publish_text("result.txt", text) == expected
+    with ws.open_storage(resource, "", tmp_path) as store:
+        with pytest.raises(FileExistsError):
+            store.output_hash("result.txt")
+    with ws.open_storage(resource, "", tmp_path, text_limit=10) as store:
+        with pytest.raises(ValueError):
+            store.publish_text("too-large.txt", "заявка")
+    assert not (tmp_path / "too-large.txt").exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
 def test_redacted_publication_recovers_interrupted_capture(tmp_path):
     resource = {"kind": "local", "path": ""}
     with ws.open_storage(resource, "", tmp_path) as store:

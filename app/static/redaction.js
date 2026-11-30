@@ -5,6 +5,8 @@ const redactionError = document.getElementById('redaction-error');
 const hints = JSON.parse(redactionForm.dataset.hints);
 const sourceField = redactionForm.elements.text;
 const fileField = redactionForm.elements.file;
+const inlineLimit = Number(redactionForm.dataset.inlineLimit);
+const tableFormats = new Set(redactionForm.dataset.tableFormats.split(','));
 
 function clearError() {
   redactionError.textContent = '';
@@ -19,20 +21,23 @@ redactionForm.addEventListener('submit', async event => {
   clearError();
   const count = fileField.files.length;
   const file = fileField.files[0];
+  const ext = file?.name.toLowerCase().match(/\.([^.]+)$/)?.[1];
+  const preview = event.submitter?.name === 'preview';
   const hasText = Boolean(sourceField.value.trim());
   let field = sourceField;
   let message;
   if (!hasText && !file) message = hints.empty;
   else if (hasText && file) message = hints.conflict;
-  else if (count > 1 && event.submitter?.name === 'preview') {
+  else if (count > 1 && preview) {
     field = fileField;
     message = hints.multiple_preview;
   } else if (count > 1) return;
   else if (file) {
     field = fileField;
-    if (!fileField.accept.split(',').includes(file.name.toLowerCase().match(/\.[^.]+$/)?.[0])) message = hints.format;
+    if (!fileField.accept.split(',').includes('.' + ext)) message = hints.format;
     else if (!file.size) message = hints.empty_file;
     else if (file.size > Number(redactionForm.dataset.limit)) message = hints.large_file;
+    else if (preview && file.size > inlineLimit) message = hints.large_preview;
   } else {
     const limit = Number(redactionForm.dataset.textLimit);
     if (sourceField.value.length > limit && Array.from(sourceField.value).length > limit) message = hints.long;
@@ -45,12 +50,14 @@ redactionForm.addEventListener('submit', async event => {
     return;
   }
   redactionForm.setAttribute('aria-busy', 'true');
-  redactionStatus.textContent = 'Обработка материала и проверка результата…';
+  redactionStatus.textContent = file && !preview && (file.size > inlineLimit || tableFormats.has(ext))
+    ? 'Передача файла для фоновой обработки…'
+    : 'Обработка материала и проверка результата…';
   if (!file) return;
 
   event.preventDefault();
   const body = new FormData(redactionForm);
-  if (event.submitter?.name === 'preview') body.set('preview', event.submitter.value);
+  if (preview) body.set('preview', event.submitter.value);
   fileField.disabled = true;
   sourceField.readOnly = true;
   try {
@@ -59,7 +66,17 @@ redactionForm.addEventListener('submit', async event => {
       headers: {'X-CSRF-Token': body.get('csrf_token'), 'X-IS-Fragment': 'redaction-form',
         Accept: 'application/json, text/html;q=0.9'},
     });
-    if (response.headers.get('X-IS-Fragment') === 'redaction-form') {
+    const fragment = response.headers.get('X-IS-Fragment');
+    if (response.status === 202 && fragment === 'redaction-queued') {
+      const queued = await response.json();
+      const target = new URL(queued.url, location.origin);
+      if (target.origin !== location.origin) throw new Error();
+      window.batchFileLabels?.remember(queued.id, 1, file.name);
+      redactionForm.dispatchEvent(new Event('is-manager:saved', {bubbles: true}));
+      location.assign(target.href);
+      return;
+    }
+    if (fragment === 'redaction-form') {
       const html = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (response.ok) {
         const result = html.querySelector('#main > .redact-result');
@@ -117,7 +134,7 @@ redactionForm.addEventListener('submit', async event => {
 redactionForm.addEventListener('input', clearError);
 function showFileActions() {
   const batch = fileField.files.length > 1;
-  redactionForm.elements.preview.hidden = batch;
+  redactionForm.elements.preview.hidden = batch || fileField.files[0]?.size > inlineLimit;
   redactionForm.querySelector('.redact-settings').hidden = batch;
 }
 fileField.addEventListener('change', showFileActions);

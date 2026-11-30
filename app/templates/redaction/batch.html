@@ -1,10 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Пакет № {{ batch.id }} · Обезличивание{% endblock %}
+{% set title = 'Обезличивание файла №' if batch.single_file else 'Пакет №' %}
+{% block title %}{{ title }} {{ batch.id }} · IS Manager{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">{% endblock %}
 {% block content %}
 <a href="{{ url_for('redaction.index') }}">← Обезличивание</a>
-<h1>Пакет № {{ batch.id }}</h1>
-<details class="panel batch-add"{% if not total or batch_error %} open{% endif %}>
+<h1>{{ title }} {{ batch.id }}</h1>
+{% if batch.single_file %}<p>Файл обрабатывается в фоне по полному профилю. Можно закрыть вкладку и вернуться из истории.</p>{% endif %}
+<details class="panel batch-add"{% if batch.single_file %} hidden{% elif not total or batch_error %} open{% endif %}>
   <summary>Добавить файлы</summary>
   <p>Оставьте вкладку открытой до окончания передачи.</p>
   {% include "redaction/batch_upload.html" %}

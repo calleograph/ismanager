@@ -63,7 +63,8 @@ def storage(db, rule, secret, root, *, output=False):
     row = db.execute("SELECT * FROM watch_resources WHERE id=?", (resource_id,)).fetchone()
     if row is None:
         raise OSError("Ресурс удалён.")
-    return watch_storage.open_storage(row, secret, root, folder=folder, create=output)
+    limit = watch_storage.MAX_REDACTED_TXT if output and rule["kind"] == "redaction" else watch_storage.MAX_TXT
+    return watch_storage.open_storage(row, secret, root, folder=folder, create=output, text_limit=limit)
 
 
 def output_slot(db, rule, name, version=""):
@@ -217,9 +218,11 @@ def check_outputs(db, rule, seen, secret, root, now):
             out_stamp = signature(output)
             if out_stamp != item["output_stamp"]:
                 try:
-                    unchanged = digest(destination.read_text(item["output_name"])) == item["published_sha"]
-                except (UnicodeError, ValueError):
+                    unchanged = destination.output_hash(item["output_name"]) == item["published_sha"]
+                except (ValueError, FileExistsError):
                     unchanged = False
+                except FileNotFoundError:
+                    continue  # The next scan will schedule recovery for a removed result.
                 except PermissionError:
                     continue
                 if not unchanged:
@@ -328,7 +331,10 @@ def process_source(scratch, ext, kind, data_dir, engine):
         except Exception:
             # Parser/model exceptions may contain personal data or fragments of the source.
             raise ProcessingError("Не удалось подтвердить обезличивание документа. Проверьте модели и повторите.") from None
-        if not result or len(result.encode("utf-8")) > watch_storage.MAX_TXT:
+        limit = watch_storage.MAX_REDACTED_TXT
+        if not result or len(result) > limit or (
+            len(result) * 4 > limit and len(result.encode("utf-8")) > limit
+        ):
             raise ProcessingError("Обезличенный текст пуст или превышает допустимый размер результата.")
         return result, " ".join(note for note in notes if note in EXTRACTION_NOTES)
     from . import worker
@@ -434,12 +440,12 @@ def publish(db, item, rule, secret, root, now):
                         if not item["output_stamp"]:
                             raise FileExistsError(BLOCKED_OUTPUT)
                         expected_document = watch_storage.Snapshot(name, *json.loads(item["output_stamp"]))
-                    destination.publish_text(name, item["timed_text"], previous_sha256=previous,
-                                             allow_identical=replay, previous_document=expected_document)
+                    expected = destination.publish_text(name, item["timed_text"], previous_sha256=previous,
+                                                        allow_identical=replay, previous_document=expected_document)
                 else:
                     if before is not None and before.size == 0:
                         previous = digest("")
-                    destination.publish_text(name, item["timed_text"], previous_sha256=previous)
+                    expected = destination.publish_text(name, item["timed_text"], previous_sha256=previous)
             except FileExistsError:
                 # Keep a user's TXT intact. Publish the changed source under a stable versioned name.
                 if redact or (item["replaced"] and item["fallback_sha"] != item["source_sha"]):
@@ -448,9 +454,8 @@ def publish(db, item, rule, secret, root, now):
                     change(db, item, now, state="conflict", remove_after=0,
                            error="В папке вывода другой TXT. Для восстановления переименуйте или удалите его.")
                 return
-            expected = digest(item["timed_text"])
             out_stamp = signature(destination.stat(name))
-            if digest(destination.read_text(name)) != expected:
+            if destination.output_hash(name) != expected:
                 raise OSError("TXT не прошёл проверку записи.")
             if not change(db, item, now, published_sha=expected, output_stamp=out_stamp):
                 return

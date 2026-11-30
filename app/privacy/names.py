@@ -252,8 +252,9 @@ def ner_spans(text: str, known_surnames: set[str] | frozenset[str] = frozenset()
     определяет как фамилию или имя с высокой уверенностью и которые стоят с заглавной не в начале предложения, тоже считаются упоминанием лица."""
     ner, m = models()
     out: list[Span] = []
-    for chunk_start, chunk in _chunks(text, 1500):
-        for s in ner(chunk).spans:
+    chunks = list(_chunks(text, 1500))
+    for (chunk_start, _), markup in zip(chunks, ner.map(chunk for _, chunk in chunks)):
+        for s in markup.spans:
             out.append(Span(chunk_start + s.start, chunk_start + s.stop, s.type))
     if known_surnames:                    # фамилии участников узнаются и там, где NER промолчал (в начале предложения, в списках)
         for t in _TOKEN.finditer(text):

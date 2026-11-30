@@ -369,28 +369,32 @@ def explicit_fields(text):
 _ROW_SECRET = re.compile(r"(?i)(?:\b(?:secret|password|token|credential|ключ|секрет|пароль|токен)\b|\b(?:api[ _-]?key|key\s*[:=]))")
 _OPAQUE_CELL = re.compile(r"(?<!\S)(?:(?:[\w.-]{1,50})=)?(?P<v>[A-Za-z0-9][A-Za-z0-9_+./=-]{7,})(?=\s|$)")
 _CONTINUED = re.compile(r"[A-Za-z0-9_+/=-]{4,}(?=\s|$)")
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _line_ranges(text, start=0):
+    for ending in _LINE_BREAK.finditer(text, start):
+        yield start, ending.end()
+        start = ending.end()
+    if start < len(text):
+        yield start, len(text)
 
 
 def credential_cells(text):
     """Find credential values in text-column exports, including continuations in the same physical column."""
-    lines = text.splitlines(keepends=True)
-    offsets = []
-    offset = 0
-    for line in lines:
-        offsets.append(offset)
-        offset += len(line)
-    for i, line in enumerate(lines):
-        if not _ROW_SECRET.search(line):
+    for start, end in _line_ranges(text):
+        if not _ROW_SECRET.search(text, start, end):
             continue
+        line = text[start:end]
         for cell in _OPAQUE_CELL.finditer(line):
             value = cell["v"]
             assigned = cell.start("v") != cell.start() and _FIELD.fullmatch(line[cell.start():cell.start("v")])
             if not assigned and not (len(value) >= 16 and re.search(r"[a-z]", value, re.I) and re.search(r"\d", value)):
                 continue
-            spans = [(offsets[i] + cell.start("v"), offsets[i] + cell.end("v"))]
+            spans = [(start + cell.start("v"), start + cell.end("v"))]
             column = cell.start()
-            for j in range(i + 1, len(lines)):
-                following = lines[j]
+            for next_start, next_end in _line_ranges(text, end):
+                following = text[next_start:next_end]
                 if len(following) <= column or (column and not following[:column].isspace()) or _ROW_SECRET.search(following):
                     break
                 tail = _CONTINUED.match(following, column)
@@ -402,7 +406,7 @@ def credential_cells(text):
                 if tail[0].isalnum() and (tail[0].isalpha() or tail[0].isdigit()):
                     if rest.strip() and not re.match(r"(?: {2,}|\t)", rest):
                         break
-                spans.append((offsets[j] + tail.start(), offsets[j] + tail.end()))
+                spans.append((next_start + tail.start(), next_start + tail.end()))
             yield spans
 
 

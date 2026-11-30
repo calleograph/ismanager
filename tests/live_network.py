@@ -147,7 +147,12 @@ def check_modules(page, origin, label):
         dict(name="excel-export.csv", mimeType="text/csv", buffer=EXCEL_CSV),
     )
     page.get_by_role("button", name="Обезличить и сохранить").click()
-    result = page.locator("#redacted-text").input_value(timeout=30000)
+    expect(page.get_by_role("heading", name="Обезличивание файла №", level=1)).to_be_visible()
+    download = page.get_by_role("link", name="Скачать TXT")
+    expect(download).to_be_visible(timeout=30000)
+    with page.expect_download() as received:
+        download.click()
+    result = Path(received.value.path()).read_text()
     assert "Решена" in result and "Проверено Ответ отправлен" in result
     assert "north fern sample phrase" not in result and "sep=" not in result
 
@@ -172,7 +177,7 @@ def check_modules(page, origin, label):
 
 def run(web_image, worker_image, nginx_image, model_volume=None):
     prefix = "ismanager-nettest-" + secrets.token_hex(6)
-    web, worker, proxy = (prefix + "-" + part for part in ("web", "worker", "proxy"))
+    web, worker, proxy, redactor = (prefix + "-" + part for part in ("web", "worker", "proxy", "redactor"))
     data, models = prefix + "-data", prefix + "-models"
     local_env = dict(os.environ, SECRET_KEY=secrets.token_hex(32))
     password = secrets.token_urlsafe(32)
@@ -228,6 +233,9 @@ def run(web_image, worker_image, nginx_image, model_volume=None):
                 docker("run", "-d", "--name", worker, "--network", prefix, "-v", f"{data}:/data",
                        "-v", f"{models}:/models" + (":ro" if model_volume else ""), worker_image)
                 remove("rm", "-f", worker)
+                docker("run", "-d", "--name", redactor, "--network", prefix, "-v", f"{data}:/data",
+                       "-e", "SECRET_KEY", web_image, "python", "-m", "app.redaction_worker", env=local_env)
+                remove("rm", "-f", redactor)
             if mode == "https":
                 assert certificate(port) == initial_cert
             if mode == "proxy":

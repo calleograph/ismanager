@@ -24,6 +24,7 @@ from .privacy.processing import EMPTY_SOURCE, redact_file
 
 PAGE_SIZE = 40
 CHUNK = 1024 * 1024
+INLINE_FILE_BYTES = 8 * CHUNK
 FORM_LIMIT = 2 * BATCH_MAX_BYTES + 300_000
 FORM_LIMIT_HINT = "Отправляйте файлы частями. Без JavaScript общий объём одной загрузки — до 128 МиБ."
 STATES = {"queued":"В очереди", "running":"Обрабатывается", "done":"Готов", "failed":"Ошибка"}
@@ -58,7 +59,8 @@ def init_db(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS redaction_batches (
             id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            nonce TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner,nonce)
+            nonce TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            single_file INTEGER NOT NULL DEFAULT 0 CHECK(single_file IN (0,1)), UNIQUE(owner,nonce)
         );
         CREATE INDEX IF NOT EXISTS redaction_batches_owner ON redaction_batches(owner,id);
         CREATE TABLE IF NOT EXISTS redaction_batch_files (
@@ -66,6 +68,7 @@ def init_db(db):
             ordinal INTEGER NOT NULL, ext TEXT NOT NULL, fingerprint TEXT NOT NULL, source TEXT,
             state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
             result TEXT, replacements INTEGER NOT NULL DEFAULT 0, warnings INTEGER NOT NULL DEFAULT 0,
+            extracted INTEGER NOT NULL DEFAULT 0 CHECK(extracted IN (0,1)),
             UNIQUE(batch_id,ordinal), UNIQUE(batch_id,ext,fingerprint)
         );
         CREATE UNIQUE INDEX IF NOT EXISTS redaction_batch_spool ON redaction_batch_files(source) WHERE source IS NOT NULL;
@@ -79,6 +82,12 @@ def init_db(db):
             PRIMARY KEY(batch_id,token)
         );
     """)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if "single_file" not in {row[1] for row in db.execute("PRAGMA table_info(redaction_batches)")}:
+            db.execute("ALTER TABLE redaction_batches ADD COLUMN single_file INTEGER NOT NULL DEFAULT 0 CHECK(single_file IN (0,1))")
+        if "extracted" not in {row[1] for row in db.execute("PRAGMA table_info(redaction_batch_files)")}:
+            db.execute("ALTER TABLE redaction_batch_files ADD COLUMN extracted INTEGER NOT NULL DEFAULT 0 CHECK(extracted IN (0,1))")
     mark_legacy_results(db, "redaction_batch_files")
 
 
@@ -194,8 +203,8 @@ def work(db, data_dir):
         item = None
         if queued:
             with db:
-                item = db.execute(f"""UPDATE redaction_batch_files SET state='running',attempts=attempts+1
-                    WHERE id=({queue}) RETURNING id,ext,source""").fetchone()
+                item = db.execute(f"""UPDATE redaction_batch_files SET state='running',attempts=attempts+1,extracted=0
+                    WHERE id=({queue}) RETURNING id,ext,source,batch_id""").fetchone()
         if item is None:
             pending = db.execute(cleanup).fetchone()
             if pending and remove_input(directory,pending["source"]):
@@ -204,8 +213,15 @@ def work(db, data_dir):
                 return True
             return False
         path = directory / item["source"]
+        single = db.execute("SELECT single_file FROM redaction_batches WHERE id=?", (item["batch_id"],)).fetchone()[0]
+
+        def mark_extracted():
+            with db:
+                db.execute("UPDATE redaction_batch_files SET extracted=1 WHERE id=?", (item["id"],))
+
         try:
-            result, stats, notes = redact_file(path, item["ext"])
+            options = {"on_extracted": mark_extracted} if single else {}
+            result, stats, notes = redact_file(path, item["ext"], **options)
             warnings = parser_warnings(notes)
             replacements = sum(stats.values())
             status, error = "done", ""
@@ -246,13 +262,13 @@ def limit_request():
 
 
 def history(db, owner, before=None):
-    return db.execute("""SELECT id,created FROM redaction_batches WHERE owner=? AND (? IS NULL OR id<?)
+    return db.execute("""SELECT id,created,single_file FROM redaction_batches WHERE owner=? AND (? IS NULL OR id<?)
                          ORDER BY id DESC LIMIT 21""", (owner,before,before)).fetchall()
 
 
 def owned_batch(batch_id):
     db = get_db()
-    row = db.execute("SELECT id,created FROM redaction_batches WHERE id=? AND owner=?", (batch_id,g.user["id"])).fetchone()
+    row = db.execute("SELECT id,created,single_file FROM redaction_batches WHERE id=? AND owner=?", (batch_id,g.user["id"])).fetchone()
     if row is None:
         abort(404)
     return row
@@ -273,19 +289,22 @@ def selected_files():
     return [item for item in request.files.getlist("file") if item.filename]
 
 
-def reserve_batch():
-    token = request.form.get("nonce", "")
+def reserve_batch(*, single_file=False, nonce=None):
+    token = nonce if nonce is not None else request.form.get("nonce", "")
     if not re.fullmatch(r"[0-9a-f]{32}", token):
         abort(400)
     db = get_db()
     with db:
-        db.execute("INSERT OR IGNORE INTO redaction_batches (owner,nonce) VALUES (?,?)", (g.user["id"],token))
-        row = db.execute("SELECT id FROM redaction_batches WHERE owner=? AND nonce=?", (g.user["id"],token)).fetchone()
+        db.execute("INSERT OR IGNORE INTO redaction_batches (owner,nonce,single_file) VALUES (?,?,?)",
+                   (g.user["id"],token,single_file))
+        row = db.execute("SELECT id,single_file FROM redaction_batches WHERE owner=? AND nonce=?", (g.user["id"],token)).fetchone()
+        if bool(row["single_file"]) != single_file:
+            abort(409, description="Запрос уже связан с другим режимом загрузки. Откройте форму заново.")
     return row["id"]
 
 
-def add_selected_files(batch_id, files):
-    nonce = request.form.get("nonce", "")
+def add_selected_files(batch_id, files, *, inline=False, nonce=None):
+    nonce = nonce if nonce is not None else request.form.get("nonce", "")
     if not re.fullmatch(r"[0-9a-f]{32}", nonce):
         abort(400)
     lock, _ = batch_lock(batch_id)
@@ -295,7 +314,10 @@ def add_selected_files(batch_id, files):
             filename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
             ext = filename.rpartition(".")[2].lower() if "." in filename else ""
             store_file(batch_id, key, ext, upload.stream, filename=filename)
-    return redirect(url_for(".batch", batch_id=batch_id), 303)
+    location = url_for(".batch", batch_id=batch_id)
+    if inline:
+        return jsonify(id=batch_id, url=location), 202, {"X-IS-Fragment": "redaction-queued"}
+    return redirect(location, 303)
 
 
 def batch(batch_id, *, error=""):
@@ -310,7 +332,7 @@ def batch(batch_id, *, error=""):
     total = sum(counts.values())
     last_page = max(1,(total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(last_page,max(1,request.args.get("page",1,type=int)))
-    files = db.execute("""SELECT ordinal,ext,state,error,replacements,warnings FROM redaction_batch_files
+    files = db.execute("""SELECT ordinal,ext,state,error,replacements,warnings,extracted FROM redaction_batch_files
                           WHERE batch_id=? AND ordinal>? ORDER BY ordinal LIMIT ?""",
                        (batch_id,(page-1)*PAGE_SIZE,PAGE_SIZE)).fetchall()
     template = "redaction/batch_results.html" if request.headers.get("X-IS-Fragment") == "batch-results" else "redaction/batch.html"
@@ -360,6 +382,8 @@ def record(db, batch_id, key, ext, fingerprint, source, error):
 
 
 def upload_file(batch_id):
+    if owned_batch(batch_id)["single_file"]:
+        abort(409, description="Для обработки другого файла откройте форму обезличивания.")
     if request.mimetype == "multipart/form-data":
         files = selected_files()
         if not files:
@@ -438,8 +462,13 @@ def batch_download(batch_id, ordinal):
                            (batch_id,ordinal)).fetchone()
     if row is None:
         abort(404)
-    return Response(row["result"], mimetype="text/plain",
+    return Response(text_chunks(row["result"]), mimetype="text/plain",
                     headers={"Content-Disposition":f'attachment; filename="redacted-{ordinal:06d}.txt"'})
+
+
+def text_chunks(text):
+    for start in range(0, len(text), 65_536):
+        yield text[start:start + 65_536].encode("utf-8")
 
 
 class ZipBuffer(io.RawIOBase):
@@ -482,8 +511,8 @@ def batch_archive(batch_id):
                 text = reader.execute("SELECT result FROM redaction_batch_files WHERE batch_id=? AND ordinal=?",
                                   (batch_id,ordinal)).fetchone()[0]
                 with archive.open(f"redacted-{ordinal:06d}.txt","w") as member:
-                    for start in range(0,len(text),65536):
-                        member.write(text[start:start+65536].encode("utf-8"))
+                    for chunk in text_chunks(text):
+                        member.write(chunk)
                         if sink.data:
                             yield sink.take()
         if sink.data:

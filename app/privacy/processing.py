@@ -121,7 +121,13 @@ def sections(text, engine=None):
         yield text[start:]
 
 
-def analyze_document(text, policy, table_secrets=0, note="", timeout=1800):
+def analyze_document(text, policy, table_secrets=0, note="", timeout=1800, *, on_progress=None):
+    deadline = time.monotonic() + timeout
+
+    def check_deadline():
+        if time.monotonic() >= deadline:
+            raise PrivacyError("verification_timeout", "Обработка заняла слишком много времени. Разделите документ на части.")
+
     text, keys = _PRIVATE_KEY.subn(MASK, text)
     text, fields = mask_explicit_fields(text)
     counts = Counter()
@@ -129,12 +135,11 @@ def analyze_document(text, policy, table_secrets=0, note="", timeout=1800):
         counts["secret"] = keys + fields + table_secrets
     notes = [note] if note else []
     engine = Anonymizer(policy)
-    deadline = time.monotonic() + timeout
     parts = []
     known_secrets = set()
+    progress = processed = 0
     for section in sections(text, engine):
-        if time.monotonic() >= deadline:
-            raise PrivacyError("verification_timeout", "Обработка заняла слишком много времени. Разделите документ на части.")
+        check_deadline()
         result = verified(engine, section)
         if parts and independent_check(parts[-1][-512:] + result.text[:512], engine.policy):
             raise PrivacyError("verification_failed", "Проверка на границе фрагментов обнаружила остаточные данные.")
@@ -143,21 +148,37 @@ def analyze_document(text, policy, table_secrets=0, note="", timeout=1800):
                              and len(r.original.strip()) >= 4 and MASK not in r.original)
         parts.append(result.text)
         notes.extend(n for n in result.warnings if n not in notes)
-    combined, repeated = mask_known_values("".join(parts), known_secrets)
+        if on_progress:
+            processed += len(section)
+            percent = 95 * processed // len(text)
+            if percent >= progress + 5:
+                on_progress(percent)
+                progress = percent
+    check_deadline()
+    del text
+    combined = "".join(parts)
+    parts.clear()
+    combined, repeated = mask_known_values(combined, known_secrets)
     if repeated:
         counts["secret"] += repeated
         previous = ""
         for part in sections(combined, engine):
+            check_deadline()
             if independent_check(part, engine.policy) or (
                 previous and independent_check(previous + part[:512], engine.policy)
             ):
                 raise PrivacyError("verification_failed", "Проверка полного документа обнаружила остаточные данные.")
             previous = part[-512:]
+    check_deadline()
     return combined, dict(counts), notes
 
 
-def redact_file(path, ext):
-    from .files import extract_isolated
+def redact_file(path, ext, *, on_extracted=None, on_progress=None):
+    from .files import BATCH_MAX_TEXT, extract_isolated
 
     text, note, table_secrets = extract_isolated(path, ext, with_counts=True)
-    return analyze_document(text, policy_for("faceless"), table_secrets, note)
+    if on_extracted:
+        on_extracted()
+    timeout = 3600 if len(text) > BATCH_MAX_TEXT else 1800
+    return analyze_document(text, policy_for("faceless"), table_secrets, note, timeout,
+                            on_progress=on_progress)

@@ -3,8 +3,9 @@ from unittest.mock import patch
 import pytest
 
 from app.privacy import names, processing
-from app.privacy.secrets import mask_explicit_fields, shadow
-from app.privacy.known_values import MASK
+from app.privacy.engine import Result
+from app.privacy.secrets import credential_cells, mask_explicit_fields, shadow
+from app.privacy.known_values import MASK, mask_known_values
 from app.privacy.patterns import find_structured
 from app.privacy.verify import independent_check
 
@@ -28,6 +29,42 @@ def test_sections_preserve_every_character_and_reject_unbroken_overlimit():
         assert len(chunks) > 1 and ''.join(chunks) == text
     with pytest.raises(processing.PrivacyError):
         list(processing.sections('x' * 60001))
+
+
+def test_large_credential_dictionary_respects_longest_value_and_boundaries():
+    values = {f"blue cedar {i:04d}" for i in range(3000)}
+    values.update(("blue cedar", "blue cedar 2961 moon", "line\nwrapped"))
+    text = f"preblue cedar 2961x; blue cedar 2961 moon; blue cedar; {MASK}; line\nwrapped; blue cedar 0255."
+    assert mask_known_values(text, values) == (
+        f"preblue cedar 2961x; {MASK}; {MASK}; {MASK}; {MASK}; {MASK}.", 4
+    )
+
+
+def test_credential_cell_offsets_preserve_crlf_and_unicode_linebreaks():
+    text = "Status\r\n  key=monochromelabel\u2028  uuudddd     Summary\rReport complete."
+    assert [[text[start:end] for start, end in group] for group in credential_cells(text)] == [
+        ["monochromelabel", "uuudddd"]
+    ]
+
+
+def test_document_progress_reports_verified_parts_in_order(monkeypatch):
+    text = "Проверено.\n" * 4300
+    verified, progress = [], []
+
+    def verify(engine, part):
+        verified.append(part)
+        return Result(part, [])
+
+    monkeypatch.setattr(processing, "verified", verify)
+    monkeypatch.setattr(processing, "independent_check", lambda *args: [])
+
+    def advanced(percent):
+        assert percent <= 95 * sum(map(len, verified)) // len(text)
+        progress.append(percent)
+
+    result, _, _ = processing.analyze_document(text, processing.policy_for("basic"), on_progress=advanced)
+    assert result == text
+    assert len(progress) > 1 and progress == sorted(set(progress)) and progress[-1] == 95
 
 
 def test_wrapped_credentials_in_pdf_columns_and_free_text():

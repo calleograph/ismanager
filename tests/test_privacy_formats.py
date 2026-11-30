@@ -14,6 +14,7 @@ from app.privacy.files import (
     BATCH_MAX_TEXT,
     MAX_TEXT,
     FileError,
+    ProjectionLimitError,
     extract,
     extract_isolated,
 )
@@ -110,6 +111,33 @@ def test_ooxml_excel_strict_shared_inline_custom_paths_and_repeats(ext, strict):
     value, _ = extract(ext, book)
     assert "Архив" in value and "Упомянут" in value and value.count(MASK) == 2
     assert "лунный луч" not in value
+
+
+def test_large_ooxml_uses_background_budget_and_masks_merged_secret_columns(tmp_path):
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    description = "Проверено вручную. " * 110
+    rows = "".join(
+        f'<row r="{number}"><c r="A{number}" t="inlineStr"><is><t>{description}</t></is></c></row>'
+        for number in range(3, 1200)
+    )
+    path = tmp_path / "large.xlsx"
+    path.write_bytes(package({
+        "xl/workbook.xml": f'<workbook xmlns="{ns}" xmlns:r="{rns}"><sheets><sheet name="Заявки" r:id="main"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships><Relationship Id="main" Type="{rns}/worksheet" Target="worksheets/main.xml"/></Relationships>',
+        "xl/worksheets/main.xml": f'<worksheet xmlns="{ns}"><sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Комментарий</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>Пароль</t></is></c></row>'
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>Повтор blue fern phrase.</t></is></c>'
+        '<c r="C2" t="inlineStr"><is><t>blue fern phrase</t></is></c></row>'
+        f'{rows}<row r="1200"><c r="A1200" t="inlineStr"><is><t>Последняя запись</t></is></c></row>'
+        '</sheetData><mergeCells><mergeCell ref="B1:C1"/></mergeCells></worksheet>',
+    }))
+    with pytest.raises(ProjectionLimitError, match="2 000 000"):
+        extract_isolated(path, "xlsx", inline=True)
+    text, _, masks = extract_isolated(path, "xlsx", with_counts=True)
+    assert len(text) > BATCH_MAX_TEXT and text.endswith("Последняя запись")
+    assert masks == text.count(MASK) == 2 and "blue fern phrase" not in text
 
 
 @pytest.mark.parametrize("enc", [

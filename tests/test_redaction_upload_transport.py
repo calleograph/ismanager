@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from app import create_app, redaction
+from app import create_app, redaction, redaction_batch
 from app.db import get_db
+from app.privacy.files import ProjectionLimitError
 
 
 @pytest.fixture
@@ -18,8 +19,8 @@ def browser(tmp_path):
     return app, client, csrf
 
 
-def document():
-    return {"file": (io.BytesIO(b"field;value\nexample;private"), "example.csv")}
+def document(ext="csv", body=b"field;value\nexample;private"):
+    return {"file": (io.BytesIO(body), f"example.{ext}")}
 
 
 def test_missing_and_stale_upload_tokens_reject_before_processing(browser, monkeypatch):
@@ -55,17 +56,17 @@ def test_native_and_header_uploads_use_same_validation_and_deduplicate(browser, 
     monkeypatch.setattr(redaction, "extract_isolated", extract)
     monkeypatch.setattr(redaction, "analyze_document", lambda *args, **kwargs: ("Проверено", {}, []))
     nonce = secrets.token_hex(16)
-    native = client.post("/redaction/", data={**document(), "csrf_token": csrf, "nonce": nonce})
+    native = client.post("/redaction/", data={**document("txt"), "csrf_token": csrf, "nonce": nonce})
     assert native.status_code == 200
     assert "Проверено" in native.get_data(as_text=True)
     enhanced = {"X-CSRF-Token": csrf, "X-IS-Fragment": "redaction-form",
                 "Accept": "application/json, text/html;q=0.9"}
     for upload_nonce in (nonce, secrets.token_hex(16)):
-        response = client.post("/redaction/", data={**document(), "nonce": upload_nonce}, headers=enhanced)
+        response = client.post("/redaction/", data={**document("txt"), "nonce": upload_nonce}, headers=enhanced)
         assert response.status_code == 200
         assert response.headers["X-IS-Fragment"] == "redaction-form"
         assert "Проверено" in response.get_data(as_text=True)
-    assert seen == [("csv", b"field;value\nexample;private")] * 2
+    assert seen == [("txt", b"field;value\nexample;private")] * 2
     with app.app_context():
         assert get_db().execute("SELECT count(*) FROM redactions").fetchone()[0] == 2
 
@@ -81,3 +82,63 @@ def test_incomplete_request_has_recovery_message(browser):
                                                    "X-IS-Fragment": "redaction-form"})
     assert lost_file.status_code == 400
     assert "Файл не получен." in lost_file.json["error"]
+
+
+@pytest.mark.parametrize(("ext", "body"), [("csv", b"header;value\nrow;private"), ("txt", b"a" * 257)])
+def test_single_background_upload_works_in_both_modes_without_rendering_result(browser, monkeypatch, ext, body):
+    app, client, csrf = browser
+    monkeypatch.setattr(redaction_batch, "INLINE_FILE_BYTES", 256)
+    nonce = secrets.token_hex(16)
+    native = client.post("/redaction/", data={**document(ext, body), "csrf_token": csrf, "nonce": nonce})
+    assert native.status_code == 303
+    where = native.location
+    enhanced = client.post("/redaction/", data={**document(ext, body), "nonce": nonce}, headers={
+        "X-CSRF-Token": csrf, "X-IS-Fragment": "redaction-form", "Accept": "application/json",
+    })
+    assert enhanced.status_code == 202 and enhanced.json["url"] == where
+    assert enhanced.headers["X-IS-Fragment"] == "redaction-queued"
+    initial = client.get(where).get_data(as_text=True)
+    assert "Обезличивание файла №" in initial and "В очереди" in initial
+    assert 'class="panel batch-add" hidden' in initial
+    assert client.post(where + "/files", data={**document(), "csrf_token": csrf}).status_code == 409
+    large_text = "Проверенный результат.\n" * 125_000
+
+    def redact(path, extension, *, on_extracted):
+        assert path.read_bytes() == body and extension == ext
+        assert get_db().execute("SELECT state,extracted FROM redaction_batch_files").fetchone()[:] == ("running", 0)
+        on_extracted()
+        assert get_db().execute("SELECT state,extracted FROM redaction_batch_files").fetchone()[:] == ("running", 1)
+        return large_text, {"secret": 2}, []
+
+    monkeypatch.setattr(redaction_batch, "redact_file", redact)
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT count(*) FROM redaction_batches").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM redactions").fetchone()[0] == 0
+        assert redaction_batch.work(db, app.config["DATA_DIR"])
+    result = client.get(where).get_data(as_text=True)
+    assert "Скачать TXT" in result and "Замен 2" in result
+    assert "Скачать готовые TXT в ZIP" not in result and "Проверенный результат" not in result
+    assert "Файл №" in client.get("/redaction/").get_data(as_text=True)
+    with client.get(where + "/files/1/download", buffered=False) as download:
+        assert download.is_streamed and download.status_code == 200
+        assert b"".join(download.response).decode() == large_text
+
+
+def test_single_background_keeps_preview_and_does_not_discard_custom_settings(browser, monkeypatch):
+    app, client, csrf = browser
+    nonce = secrets.token_hex(16)
+    custom = client.post("/redaction/", data={**document(), "csrf_token": csrf, "nonce": nonce, "glossary": "internal name"})
+    assert custom.status_code == 422
+    assert "При фоновой обработке применяется полный профиль" in custom.get_data(as_text=True)
+
+    def too_big(*args, inline, **kwargs):
+        assert inline
+        raise ProjectionLimitError("test projection limit")
+
+    monkeypatch.setattr(redaction, "extract_isolated", too_big)
+    preview = client.post("/redaction/", data={**document(), "csrf_token": csrf, "nonce": nonce, "preview": "1"})
+    assert preview.status_code == 422
+    assert "Документ будет обработан в фоне" in preview.get_data(as_text=True)
+    with app.app_context():
+        assert get_db().execute("SELECT count(*) FROM redaction_batches").fetchone()[0] == 0

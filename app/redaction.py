@@ -1,9 +1,11 @@
 """User-scoped redaction. Only the result and aggregate counts enter the database."""
 import hashlib
 import json
+from os import SEEK_END
 import re
 import secrets
 import tempfile
+from zipfile import is_zipfile
 
 from flask import Blueprint, Response, abort, current_app, g, redirect, render_template, request, session, url_for
 
@@ -14,7 +16,7 @@ from .db import get_db
 from .personal_history import history_page
 from .privacy.engine import CATEGORIES, PrivacyError
 from .privacy.export import MIMES, export
-from .privacy.files import BATCH_MAX_BYTES, MAX_TEXT, SUPPORTED, extract_isolated
+from .privacy.files import BATCH_MAX_BYTES, LARGE_TABLE_FORMATS, MAX_TEXT, OFFICE, SUPPORTED, ProjectionLimitError, extract_isolated
 from .privacy.names import NlpUnavailable
 from .privacy.processing import EMPTY_SOURCE, GROUPS, LONG_SOURCE, PROFILES, SettingsError, analyze, analyze_document, policy_for
 
@@ -28,6 +30,8 @@ INPUT_HINTS = {
     "empty_file": "Выбранный файл пуст. Выберите документ с текстом или сканом.",
     "large_file": "Файл больше 64 МиБ. Разделите его на части размером до 64 МиБ.",
     "multiple_preview": "Предпросмотр доступен для текста или одного файла. Оставьте один файл либо нажмите «Обезличить и сохранить».",
+    "large_preview": "Файл слишком объёмный для предпросмотра. Нажмите «Обезличить и сохранить». Документ будет обработан в фоне, результат можно скачать в TXT.",
+    "background_settings": "При фоновой обработке применяется полный профиль со всеми категориями. Восстановите эти настройки и очистите список слов, либо, если файл небольшой, обработайте его через «Предпросмотр без сохранения».",
 }
 
 @bp.after_request
@@ -77,7 +81,7 @@ def materials():
             where = " AND id = CAST(ltrim(?2,'№# ') AS INTEGER)"
     # Numbered bindings are reused by both owner-scoped branches of the merge.
     return history_page(f"""SELECT id,created,profile,'result' AS kind FROM redactions WHERE user_id=?1{where}
-        UNION ALL SELECT id,created,NULL AS profile,'batch' AS kind FROM redaction_batches WHERE owner=?1{where}
+        UNION ALL SELECT id,created,NULL AS profile,CASE WHEN single_file THEN 'file' ELSE 'batch' END FROM redaction_batches WHERE owner=?1{where}
         ORDER BY created DESC,id DESC,kind LIMIT 51 OFFSET ?3""")
 
 
@@ -87,7 +91,8 @@ def page(*, original="", record=None, error="", error_field="", status=200, prev
     return render_template("redaction/index.html", history=history, history_query=HISTORY_QUERY,
                            record=record, original=original if len(original) <= MAX_TEXT else "",
                            error=error, error_field=error_field, hints=INPUT_HINTS, text_limit=MAX_TEXT,
-                           file_limit=BATCH_MAX_BYTES, profiles=PROFILES, formats=SUPPORTED, categories=CATEGORIES,
+                           file_limit=BATCH_MAX_BYTES, inline_file_bytes=redaction_batch.INLINE_FILE_BYTES,
+                           table_formats=sorted(LARGE_TABLE_FORMATS), profiles=PROFILES, formats=SUPPORTED, categories=CATEGORIES,
                            groups=GROUPS, preview=preview, ticket=ticket, nonce=secrets.token_hex(16)), status, {
                                "X-IS-Fragment": "redaction-form",
                            }
@@ -134,23 +139,43 @@ def index():
             ext = upload.filename.rpartition(".")[2].lower() if "." in upload.filename else ""
             if ext not in SUPPORTED:
                 raise ValueError(INPUT_HINTS["format"])
+            size = upload.stream.seek(0, SEEK_END)
+            upload.stream.seek(0)
+            if size > BATCH_MAX_BYTES:
+                raise ValueError(INPUT_HINTS["large_file"])
+            if not size:
+                raise ValueError(INPUT_HINTS["empty_file"])
+            background = size > redaction_batch.INLINE_FILE_BYTES or ext in LARGE_TABLE_FORMATS
+            if background and not preview:
+                if profile != "faceless" or glossary.strip() or (groups is not None and set(groups) != GROUPS.keys()):
+                    return page(error=INPUT_HINTS["background_settings"], error_field="profile", status=422)
+                if ext in LARGE_TABLE_FORMATS and ext in OFFICE:
+                    if not is_zipfile(upload.stream):
+                        return page(error=redaction_batch.ERRORS["format"], error_field="file", status=422)
+                    upload.stream.seek(0)
+                nonce = nonce or secrets.token_hex(16)
+                return redaction_batch.add_selected_files(
+                    redaction_batch.reserve_batch(single_file=True, nonce=nonce), [upload], inline=inline_upload, nonce=nonce,
+                )
+            if preview and size > redaction_batch.INLINE_FILE_BYTES:
+                return page(error=INPUT_HINTS["large_preview"], error_field="file", status=422)
             policy = policy_for(profile, glossary, groups)
             with tempfile.NamedTemporaryFile(prefix="ismanager-upload-") as local:
-                size = 0
                 while chunk := upload.stream.read(redaction_batch.CHUNK):
-                    size += len(chunk)
-                    if size > BATCH_MAX_BYTES:
-                        raise ValueError(INPUT_HINTS["large_file"])
                     local.write(chunk)
-                if not size:
-                    raise ValueError(INPUT_HINTS["empty_file"])
                 local.flush()
-                source, note, table_secrets = extract_isolated(local.name, ext, with_counts=True, timeout=63)
+                source, note, table_secrets = extract_isolated(local.name, ext, with_counts=True, timeout=63, inline=True)
             result, stats, notes = analyze_document(source, policy, table_secrets, note, timeout=65)
         else:
             analyzed = analyze(source, profile, glossary, groups)
             result, stats, notes = analyzed.text, analyzed.stats(), analyzed.warnings
+    except ProjectionLimitError as exc:
+        if preview and files and ext in LARGE_TABLE_FORMATS:
+            return page(error=INPUT_HINTS["large_preview"], error_field="file", status=422)
+        return page(error=str(exc), error_field="file", status=422)
     except TimeoutError:
+        if preview and files and ext in LARGE_TABLE_FORMATS:
+            return page(error=INPUT_HINTS["large_preview"], error_field="file", status=422)
         return page(error="Обработка превысила время ожидания. Разделите материал на части и обработайте их по очереди.", status=422)
     except NlpUnavailable:
         return page(error=redaction_batch.ERRORS["model"], status=422)

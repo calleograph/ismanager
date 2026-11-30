@@ -126,6 +126,15 @@ def check_redaction_upload(browser, origin):
                 page.get_by_role("button", name="Добавить в пакет").click()
                 expect(results).to_contain_text("Всего 4")
 
+            page.goto(origin + "/redaction/")
+            files.set_input_files(dict(name="one.csv", mimeType="text/csv", buffer=b"title;value\none;example"))
+            submit.click()
+            expect(page.get_by_role("heading", name="Обезличивание файла №", level=1)).to_be_visible()
+            expect(page.locator("#batch-results")).to_contain_text("В очереди")
+            expect(page.get_by_text("Добавить файлы", exact=True)).to_be_hidden()
+            page.goto(origin + "/redaction/")
+            expect(page.get_by_role("link", name="Файл №")).to_be_visible()
+
 
 def check_results(app, page, origin, batch, record):
     navigations = []
