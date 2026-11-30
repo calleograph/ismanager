@@ -163,7 +163,8 @@ def check_modules(page, origin, label):
     result = Path(received.value.path()).read_text()
     assert "Решена" in result and "Проверено Ответ отправлен" in result
     assert "north fern sample phrase" not in result and "sep=" not in result
-    assert page.request.get(origin + address).status in (404, 410)
+    status = page.evaluate("async url => (await fetch(url, {cache: 'no-store'})).status", address)
+    assert status in (404, 410)
 
     page.goto(origin + "/threats/")
     page.get_by_role("button", name="Создать анкету").click()
