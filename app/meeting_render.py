@@ -3,6 +3,7 @@
 import json
 from html import escape
 from pathlib import Path
+import re
 
 
 ASSETS = Path(__file__).resolve().parent / "static" / "meeting-map"
@@ -17,6 +18,28 @@ SECTIONS = {
     "question": ("questions", "Открытые вопросы", "warn"),
 }
 _JSON_ESCAPES = str.maketrans({char: f"\\u{ord(char):04x}" for char in "<>&\u2028\u2029"})
+_NUMBERED_ALIAS = re.compile(
+    r"(?<!\w)(организаци(?:я|и|ю|ей|ею)|лиц(?:о|а|у|ом|е)|мест(?:о|а|у|ом|е)|"
+    r"участник(?:а|у|ом|е)?|проект(?:а|у|ом|е)?)\s+(\d+)(?![\w/-]|\.\d)", re.I
+)
+_MASK_LABEL = re.compile(
+    r"\[(?:секрет удал[её]н|фрагмент скрыт|имя|адрес|телефон|почта|IP|сервер|ссылка|"
+    r"уч[её]тная запись|идентификатор|реквизит|сведения о здоровье|гриф|номер|сумма|скрыто)(?:\s+\d+)?\]",
+    re.I,
+)
+
+
+def _display_text(text, original_labels):
+    def unnumber(match):
+        return match[0] if (match[1].casefold(), match[2]) in original_labels else match[1]
+
+    text = _NUMBERED_ALIAS.sub(unnumber, text)
+    if _MASK_LABEL.search(text):
+        text = _MASK_LABEL.sub("", text)
+        text = re.sub(r"[ \t]+([,.;!?])", r"\1", " ".join(text.split())).strip()
+        if not any(char.isalnum() for char in text):
+            return ""
+    return text
 
 
 def _asset(name):
@@ -123,8 +146,9 @@ def _protocol(analysis, sources, warnings, include_summary, css):
                 timestamp = f' · {_clock(source["sec"])}'
                 if source["end"] is not None and source["end"] > source["sec"]:
                     timestamp += f'–{_clock(source["end"])}'
+            quote = f'<blockquote>{escape(source["quote"])}</blockquote>' if source["quote"] else ""
             content.append(f'<figure id="source-{number}"><figcaption>Фрагмент {number}{timestamp}</figcaption>'
-                           f'<blockquote>{escape(source["quote"])}</blockquote></figure>')
+                           f'{quote}</figure>')
         content.append("</section>")
     content.append('<footer class="gd-foot">IS Manager</footer></div></main>')
     css += """
@@ -154,7 +178,7 @@ def _segments(refs):
     return intervals
 
 
-def _map(analysis, lines, sources, warnings, anonymized, css):
+def _map(analysis, lines, sources, warnings, css):
     # Use existing palette slots for model-derived phase labels.
     palette = ("infra", "dev", "security", "org", "finance", "process", "data",
                "product", "sales", "people", "legal")
@@ -194,17 +218,33 @@ def _map(analysis, lines, sources, warnings, anonymized, css):
             "topics": list(topics.values()), "categories": categories,
             "unassigned": all_items, "outcome": {"text": analysis["summary"], "basis": "analysis"},
         },
-        "meta": {"warnings": list(warnings), "anonymized": anonymized},
+        "meta": {"warnings": list(warnings)},
     }, ensure_ascii=False, separators=(",", ":")).translate(_JSON_ESCAPES)
     script = (f'<script type="application/json" id="ismanager-map-data">{encoded}</script>'
               f'<script>{_asset("viewer.js")}</script>')
     return _page("Карта встречи", '<main id="app"></main>', css + "\n" + _asset("viewer.css"), script)
 
 
-def render(analysis, lines, include_map, *, include_summary=True, warnings=(), anonymized=False):
+def render(analysis, lines, include_map, *, include_summary=True, warnings=(), original_lines=None):
     """Present normalized analysis and its referenced transcript fragments."""
+    if original_lines is not None:
+        original_labels = {(match[1].casefold(), match[2])
+                           for line in original_lines for match in _NUMBERED_ALIAS.finditer(line.text)}
+
+        def display(text):
+            return _display_text(text, original_labels)
+
+        topics = [topic | {"title": display(topic["title"]) or "Обсуждение", "summary": display(topic["summary"]),
+                           "phase": display(topic["phase"])} for topic in analysis["topics"]]
+        items = [item | {field: display(item[field]) for field in ("text", "due", "assignee")}
+                 for item in analysis["items"]]
+        analysis = analysis | {"title": display(analysis["title"]), "summary": display(analysis["summary"]),
+                               "topics": topics, "items": [item for item in items if item["text"]]}
     numbers = {number for entry in [*analysis["topics"], *analysis["items"]] for number in entry["sources"]}
     sources = {line.position + 1: _source(line) for line in lines if line.position + 1 in numbers}
+    if original_lines is not None:
+        for source in sources.values():
+            source["quote"] = display(source["quote"])
     css = _asset("document.css")
     protocol = _protocol(analysis, sources, warnings, include_summary, css)
-    return protocol, _map(analysis, lines, sources, warnings, anonymized, css) if include_map else None
+    return protocol, _map(analysis, lines, sources, warnings, css) if include_map else None

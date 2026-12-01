@@ -2,7 +2,7 @@
 
 import hashlib
 
-ANALYSIS_REVISION = 1
+ANALYSIS_REVISION = 2
 _REJECTED_DRAFT_010 = (
     "Модель не подтвердила содержание протокола по стенограмме. Повторите обработку или выберите другую модель."
 )

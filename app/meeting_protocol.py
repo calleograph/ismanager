@@ -71,7 +71,8 @@ def generate(transcript, include_map=False, *, include_summary=True, profiles=No
         raise MeetingProtocolError("Для протокола назначьте модель в «Администрирование → Языковая модель (LLM)».")
 
     deadline = time.monotonic() + job_limit
-    lines = anonymized(lines_from(transcript), min(180, job_limit))
+    original_lines = lines_from(transcript)
+    lines = anonymized(original_lines, min(180, job_limit))
     try:
         analysis = analyze(lines, profile, request, deadline=deadline, instruction=instruction,
                            summary_profile=profiles.get("summary") if include_summary else None,
@@ -80,4 +81,5 @@ def generate(transcript, include_map=False, *, include_summary=True, profiles=No
         raise MeetingProtocolError(str(exc)) from None
     if analysis.get("limited"):
         warnings = (*warnings, "Протокол сформирован по доступным материалам. Выдержки и необобщённые части приведены для сверки.")
-    return render(analysis, lines, include_map, include_summary=include_summary, warnings=warnings, anonymized=True)
+    return render(analysis, lines, include_map, include_summary=include_summary, warnings=warnings,
+                  original_lines=original_lines)
