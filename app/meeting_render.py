@@ -31,11 +31,15 @@ _MASK_LABEL = re.compile(
 
 def _display_text(text, original_labels):
     def unnumber(match):
-        return match[0] if (match[1].casefold(), match[2]) in original_labels else match[1]
+        if (match[1].casefold(), match[2]) in original_labels:
+            return match[0]
+        prefix = match.string[:match.start()].rstrip()
+        return match[1].lower() if prefix and prefix[-1] not in ".!?…:;" else match[1]
 
     text = _NUMBERED_ALIAS.sub(unnumber, text)
     if _MASK_LABEL.search(text):
         text = _MASK_LABEL.sub("", text)
+        text = re.sub(r"(?<=[.!?…])\s+[.,;:]+(?=\s|$)", "", text)
         text = re.sub(r"[ \t]+([,.;!?])", r"\1", " ".join(text.split())).strip()
         if not any(char.isalnum() for char in text):
             return ""

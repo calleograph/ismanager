@@ -96,7 +96,7 @@ def test_exports_suppress_privacy_markers_and_preserve_numbered_source_terms():
     analysis["summary"] = "За запуск отвечает Организация 7. Обсудили Проект 1."
     analysis["items"][2].update(assignee="Участник 4", text="Подготовить перечень для Организации 7.")
     analysis["items"][3]["text"] = "[секрет удалён]"
-    lines[0] = Line(0, "Согласование с Организацией 7. Проект 1 подтверждён.", 5, 8)
+    lines[0] = Line(0, "Согласование с Организацией 7. [почта]. Проект 1 подтверждён.", 5, 8)
     lines[2] = Line(4, "Назначение: Участник 4. [почта].")
     original_lines = list(lines)
     original_lines[0] = Line(0, "Согласование с контрагентом. Проект 1 подтверждён.", 5, 8)
@@ -110,6 +110,7 @@ def test_exports_suppress_privacy_markers_and_preserve_numbered_source_terms():
         ))
         assert "Проект 1" in document
     assert 'id="source-1"' in protocol and "00:00:05" in protocol
+    assert "Согласование с организацией. Проект 1 подтверждён." in protocol
     assert "<h2>Риски</h2>" not in protocol
     assert analysis["items"][2]["assignee"] == "Участник 4"
 
