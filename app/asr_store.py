@@ -51,7 +51,7 @@ def migrate_rules(db):
                               retry_at=0,recoveries=0,publish_intent=0,error=''
                               WHERE rule_id IN (SELECT id FROM watch_rules WHERE kind='redaction')""")
             transcript_columns = {row[1] for row in db.execute("PRAGMA table_info(transcripts)")}
-            for name in ("accepted_at", "started_at", "recognizing_at", "finished_at"):
+            for name in ("accepted_at", "started_at", "recognizing_at", "finished_at", "progress_at"):
                 if name not in transcript_columns:
                     db.execute(f"ALTER TABLE transcripts ADD COLUMN {name} INTEGER")
     finally:
@@ -69,7 +69,7 @@ def init_db(db):
             progress INTEGER NOT NULL DEFAULT 0,
             recoveries INTEGER NOT NULL DEFAULT 0,
             seconds INTEGER NOT NULL DEFAULT 0,
-            accepted_at INTEGER, started_at INTEGER, recognizing_at INTEGER, finished_at INTEGER,
+            accepted_at INTEGER, started_at INTEGER, recognizing_at INTEGER, finished_at INTEGER, progress_at INTEGER,
             original TEXT NOT NULL DEFAULT '',
             body TEXT NOT NULL DEFAULT '',
             revision INTEGER NOT NULL DEFAULT 0,
@@ -133,7 +133,7 @@ def claim(db):
         return None
     return db.execute("""
         UPDATE transcripts SET status='running', progress=0, seconds=0, error='',
-            started_at=unixepoch(),recognizing_at=NULL,finished_at=NULL
+            started_at=unixepoch(),recognizing_at=NULL,finished_at=NULL,progress_at=NULL
         WHERE id=(SELECT id FROM transcripts WHERE status='queued' ORDER BY rowid LIMIT 1)
         RETURNING id
     """).fetchone()

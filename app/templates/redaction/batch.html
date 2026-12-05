@@ -3,6 +3,7 @@
 {% block title %}{{ title }} · IS Manager{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">
+{% if not batch.single_file %}<link rel="stylesheet" href="{{ url_for('static',filename='file_drop.css') }}">{% endif %}
 {% if counts.get('running') or counts.get('queued') %}<noscript><meta http-equiv="refresh" content="15"></noscript>{% endif %}
 {% endblock %}
 {% block content %}
@@ -23,5 +24,6 @@
   <p role="alert"></p>
 </form>
 {% include "redaction/batch_results.html" %}
+<p id="batch-state-message" class="muted" role="status"></p>
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='redaction_batch.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='redaction_batch.js') }}"></script>{% if not batch.single_file %}<script defer src="{{ url_for('static',filename='file_drop.js') }}"></script>{% endif %}{% endblock %}

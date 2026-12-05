@@ -49,8 +49,9 @@
       <p data-asr-time>{% if report.elapsed is not none %}Прошло {{ report.elapsed }} с · {% endif %}Обработано {{ report.seconds }} с аудио</p>
       <p data-asr-resources></p>
       {% if active %}
-      <progress max="100" aria-label="Распознавание" {% if report.percent %}value="{{ report.percent }}"{% endif %}></progress>
-      <span data-asr-percent>{{ (report.percent|string + '%') if report.percent else '' }}</span>
+      <p data-asr-percent>{% if report.percent is not none %}{{ report.stage }} · {{ report.percent }}%{% endif %}</p>
+      <progress max="100" aria-label="Распознавание"{% if job.status == 'queued' %} hidden{% endif %}{% if report.percent is not none %} value="{{ report.percent }}"{% endif %}></progress>
+      <p data-asr-update>{% if report.progress_age is not none %}Последний отчёт обработчика {{ report.progress_age }} с назад{% endif %}</p>
       <p data-asr-connection role="status"></p>
       <noscript><a href="{{ url_for('.detail', job_id=job.id) }}">Обновить состояние</a></noscript>
       {% endif %}

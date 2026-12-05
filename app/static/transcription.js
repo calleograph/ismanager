@@ -194,9 +194,12 @@ if (panel) {
         document.querySelector("[data-stage]").textContent = job.stage;
         const events = job.events.join("\n");
         if (log.textContent !== events) log.textContent = events;
-        if (job.percent) progress.value = job.percent;
+        progress.hidden = job.state === "queued";
+        if (job.percent != null) progress.value = job.percent;
         else progress.removeAttribute("value");
-        panel.querySelector("[data-asr-percent]").textContent = job.percent ? job.percent + "%" : "";
+        panel.querySelector("[data-asr-percent]").textContent = job.percent == null ? "" : job.stage + " · " + job.percent + "%";
+        panel.querySelector("[data-asr-update]").textContent = job.progress_age == null ? "" :
+          "Последний отчёт обработчика " + job.progress_age + " с назад";
         panel.querySelector("[data-asr-time]").textContent = (job.elapsed == null ? "" : "Прошло " +
           job.elapsed + " с · ") + "Обработано " + job.seconds + " с аудио";
         const r = job.resources;

@@ -2,11 +2,23 @@
 <section class="panel redact-batch" id="batch-results" data-pending="{{ counts.get('queued',0)+counts.get('running',0) }}">
   <h2 tabindex="-1">Результаты</h2>
   <p class="redact-counts" role="status"><strong>Всего {{ total }}</strong>{% for key,caption in [('queued','В очереди'),('running','Обрабатывается'),('done','Готово'),('downloaded','Скачано'),('failed','Ошибок')] %}{% if counts.get(key) %}<span>{{ caption }} {{ counts[key] }}</span>{% endif %}{% endfor %}</p>
+  {% if total and not batch.single_file and (counts.get('queued') or counts.get('running')) %}
+    {% set completed = counts.get('done',0)+counts.get('downloaded',0)+counts.get('failed',0) %}
+    <p class="redact-meter"><label for="redaction-batch-progress">Завершено {{ completed }} из {{ total }} файлов</label>
+      <progress class="redact-progress" id="redaction-batch-progress" max="{{ total }}" value="{{ completed }}"></progress>
+    </p>
+  {% endif %}
   {% if counts.get('done') and not batch.single_file %}<p><a class="btn" data-batch-download href="{{ url_for('redaction.batch_archive',batch_id=batch.id) }}">{{ icon('download') }} Скачать готовые TXT в ZIP</a></p>{% endif %}
   {% if files %}
   <table><thead><tr><th scope="col">Файл</th><th scope="col">Статус</th><th scope="col">Результат</th></tr></thead>
     <tbody>{% for item in files %}<tr><td>№ {{ item.ordinal }}{% if item.ext %} · {{ item.ext|upper }}{% endif %}</td>
-      <td>{% if item.state == 'running' %}{{ 'Обезличивание и проверка' if item.extracted else 'Чтение файла' }}{% elif item.state == 'downloaded' %}Скачан{% else %}{{ states[item.state] }}{% endif %}</td><td>
+      <td>{% if item.state == 'running' %}
+        <div class="redact-meter"><label for="redaction-file-progress-{{ item.ordinal }}">
+          {{ 'Обезличивание и проверка' if item.extracted else 'Извлечение текста' }}{% if item.progress is not none %} — {{ item.progress }}%{% endif %}</label>
+          <progress class="redact-progress" id="redaction-file-progress-{{ item.ordinal }}" max="100"{% if item.progress is not none %} value="{{ item.progress }}"{% endif %}></progress>
+        </div>
+        {% if item.activity_age is not none and item.activity_age >= 20 %}<small class="muted">Последняя отметка {{ item.activity_age }} с назад</small>{% endif %}
+      {% else %}{{ states[item.state] }}{% endif %}</td><td>
         {% if item.state=='done' %}<a data-batch-download href="{{ url_for('redaction.batch_download',batch_id=batch.id,ordinal=item.ordinal) }}">Скачать TXT</a> · Замен {{ item.replacements }}
           {% if item.warnings % 2 %}<p>Использован OCR. Проверьте распознавание имён и цифр.</p>{% endif %}
           {% if item.warnings // 2 % 2 %}<p>Вложенные изображения Office пропущены. Для их обработки загрузите изображения отдельно.</p>{% endif %}

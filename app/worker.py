@@ -205,7 +205,7 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None, check_ac
     from silero_vad import get_speech_timestamps
 
     duration = probe(path, check_active)
-    progress(0, 0)
+    progress(0, 0 if duration else -1)
     vad, model = engine
     lines = []
     pending = bytearray()
@@ -216,7 +216,7 @@ def transcribe(path, engine, progress, *, timed=False, timestamps=None, check_ac
 
     def report(samples):
         seconds = int(samples / RATE)
-        progress(seconds, min(99, int(seconds / duration * 100)) if duration else 0)
+        progress(seconds, min(99, int(samples / RATE / duration * 100)) if duration else -1)
 
     def process(final):
         nonlocal consumed, previous_end, last_report
@@ -311,7 +311,8 @@ def work(db, data_dir, engine):
 
     def progress(seconds, percent):
         with db:
-            changed = db.execute("""UPDATE transcripts SET seconds=?,progress=?,recognizing_at=coalesce(recognizing_at,unixepoch())
+            changed = db.execute("""UPDATE transcripts SET seconds=max(seconds,?),progress=?,progress_at=unixepoch(),
+                                    recognizing_at=coalesce(recognizing_at,unixepoch())
                                     WHERE id=? AND status='running'""", (seconds, percent, job_id)).rowcount
         if not changed:
             raise RecordingCanceled

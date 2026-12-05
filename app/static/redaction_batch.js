@@ -12,6 +12,7 @@
   const status = document.getElementById(starting ? 'redaction-status' : 'batch-upload-status');
   const errorBox = document.getElementById(starting ? 'redaction-error' : 'batch-upload-error');
   const link = document.getElementById('batch-upload-link');
+  const stateMessage = document.getElementById('batch-state-message');
   const formats = new Set(form?.dataset.formats.split(','));
   let counter = 0;
   let busy = false;
@@ -31,7 +32,7 @@
     }
   });
 
-  function scheduleRefresh(delay = 5000) {
+  function scheduleRefresh(delay = 3000) {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(refresh, delay);
   }
@@ -171,8 +172,10 @@
     if (finished || transferring || !address) return;
     const panel = document.getElementById('batch-results');
     const version = uploadVersion;
+    const showResults = panel && (url || !busy) && !document.hidden;
+    if (url && stateMessage) stateMessage.textContent = 'Обновляем состояние…';
     try {
-      const res = panel && !busy && !document.hidden
+      const res = showResults
         ? await fetch(url || address.url, {headers:{'X-IS-Fragment':'batch-results'}, cache:'no-store'})
         : await fetch(address.keepalive, {method:'POST', headers:{'X-CSRF-Token':csrf}, cache:'no-store'});
       if (version !== uploadVersion || requestNumber !== refreshVersion) return;
@@ -180,6 +183,7 @@
         if (panel) {
           panel.querySelector('h2').textContent = 'Временные данные удалены';
           panel.replaceChildren(panel.querySelector('h2'));
+          stateMessage.textContent = '';
           sessionForm.hidden = true;
           if (form) form.closest('details').hidden = true;
         } else {
@@ -188,12 +192,14 @@
         }
         return;
       }
-      if (panel && res.ok && res.status !== 204) {
+      if (!res.ok) throw new Error();
+      if (showResults) {
         const fresh = new DOMParser().parseFromString(await res.text(),'text/html').getElementById('batch-results');
+        if (version !== uploadVersion || requestNumber !== refreshVersion) return;
         if (!fresh) throw new Error();
         const active = document.activeElement;
         const selected = window.getSelection();
-        if (selected.isCollapsed || !panel.contains(selected.anchorNode)) {
+        if (url || selected.isCollapsed || !panel.contains(selected.anchorNode)) {
           if (url) address.url = url;
           if (!panel.isEqualNode(fresh)) {
             const keepFocus = panel.contains(active);
@@ -204,11 +210,16 @@
             }
           }
         }
+        stateMessage.textContent = url ? 'Состояние обновлено.' : '';
       }
-    } catch { /* Retry while this tab remains open. */ }
+    } catch {
+      if (stateMessage && version === uploadVersion && requestNumber === refreshVersion) {
+        stateMessage.textContent = 'Не удалось обновить состояние. Повторяем подключение.';
+      }
+    }
     if (version === uploadVersion && requestNumber === refreshVersion) {
       const pending = Number(document.getElementById('batch-results')?.dataset.pending);
-      scheduleRefresh(pending ? 5000 : 25000);
+      scheduleRefresh(pending ? 3000 : 25000);
     }
   }
   if (sessionForm) scheduleRefresh();

@@ -9,10 +9,11 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>Аудио или видео
       <input required type="file" id="media" name="media" accept="audio/*,video/*,.mkv,.m4a,.opus,.webm,.flac,.wma,.wmv,.amr,.3gp"
+             data-file-drop data-file-drop-hint="media-drop-hint" data-file-drop-error="media-error"
              aria-describedby="media-help media-error" {% if upload_error %}aria-invalid="true" autofocus{% endif %}
              {% for key, text in upload_errors.items() %}data-{{ key }}="{{ text }}" {% endfor %}>
     </label>
-    <p class="muted" id="media-help">До 512 МиБ и 6 часов. GigaAM распознаёт русскую речь локально.</p>
+    <p class="muted" id="media-help"><span id="media-drop-hint" hidden>Запись можно перетащить в окно. </span>До 512 МиБ и 6 часов. GigaAM распознаёт русскую речь локально.</p>
     <p class="notice error" id="media-error" role="alert" {% if not upload_error %}hidden{% endif %}>{{ upload_error or '' }}</p>
     <a data-check-uploads hidden href="{{ url_for('.index', _anchor='history') }}" target="_blank" rel="noopener">Проверить «Мои записи» в новой вкладке</a>
     <button type="submit">Расшифровать запись</button>
@@ -41,5 +42,5 @@
 </section>
 {% endblock %}
 
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='transcription.css') }}">{% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static', filename='transcription.js') }}"></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='transcription.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='file_drop.css') }}">{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='transcription.js') }}"></script><script defer src="{{ url_for('static',filename='file_drop.js') }}"></script>{% endblock %}

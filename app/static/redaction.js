@@ -1,12 +1,11 @@
 'use strict';
 const redactionForm = document.getElementById('redaction-form');
 const redactionStatus = document.getElementById('redaction-status');
+const redactionProgress = document.getElementById('redaction-progress');
 const redactionError = document.getElementById('redaction-error');
 const hints = JSON.parse(redactionForm.dataset.hints);
 const sourceField = redactionForm.elements.text;
 const fileField = redactionForm.elements.file;
-const inlineLimit = Number(redactionForm.dataset.inlineLimit);
-const tableFormats = new Set(redactionForm.dataset.tableFormats.split(','));
 
 function clearError() {
   redactionError.textContent = '';
@@ -47,9 +46,38 @@ redactionForm.addEventListener('submit', async event => {
 
   const body = new FormData(redactionForm);
   redactionForm.setAttribute('aria-busy', 'true');
-  redactionStatus.textContent = file && (file.size > inlineLimit || tableFormats.has(ext))
-    ? 'Передача файла…'
-    : 'Обработка материала и проверка результата…';
+  redactionStatus.textContent = file ? 'Передача файла…' : 'Обезличивание и проверка…';
+  redactionProgress.hidden = false;
+  redactionProgress.removeAttribute('value');
+  const polling = new AbortController();
+  let pollTimer;
+  let latestStatus = redactionStatus.textContent;
+  const progressUrl = redactionProgress.dataset.url + encodeURIComponent(body.get('nonce'));
+  async function pollProgress() {
+    try {
+      const state = await fetch(progressUrl, {signal: polling.signal, cache: 'no-store'});
+      if (!state.ok) throw new Error();
+      if (state.status !== 204) {
+        const {phase, progress, age} = await state.json();
+        if (polling.signal.aborted) return;
+        latestStatus = phase === 'reading' ? 'Извлечение текста' : 'Обезличивание и проверка';
+        if (Number.isInteger(progress)) {
+          redactionProgress.value = progress;
+          latestStatus += ' — ' + progress + '%';
+        } else {
+          redactionProgress.removeAttribute('value');
+        }
+        if (age >= 20) latestStatus += ' · последняя отметка ' + age + ' с назад';
+      }
+      if (!polling.signal.aborted && redactionStatus.textContent !== latestStatus) {
+        redactionStatus.textContent = latestStatus;
+      }
+    } catch {
+      if (!polling.signal.aborted) redactionStatus.textContent = latestStatus + ' · обновляем связь';
+    }
+    if (!polling.signal.aborted) pollTimer = setTimeout(pollProgress, 2000);
+  }
+  if (file) pollTimer = setTimeout(pollProgress, 1200);
   fileField.disabled = true;
   sourceField.readOnly = true;
   try {
@@ -109,6 +137,9 @@ redactionForm.addEventListener('submit', async event => {
   } catch {
     redactionError.textContent = 'Ответ сервера не получен. Проверьте соединение и повторите отправку.';
   } finally {
+    polling.abort();
+    clearTimeout(pollTimer);
+    redactionProgress.hidden = true;
     redactionForm.removeAttribute('aria-busy');
     redactionStatus.textContent = '';
     fileField.disabled = false;

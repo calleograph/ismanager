@@ -42,6 +42,83 @@ def first_screen(page, origin, actions):
             }"""), (width, height, path)
 
 
+def check_file_drop(browser, origin):
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.goto(origin + "/redaction/")
+
+        def drag(files):
+            return page.evaluate_handle("""files => {
+                const transfer = new DataTransfer();
+                for (const [name, type] of files)
+                    transfer.items.add(new File(['sample ' + name], name, {type}));
+                if (!files.length) transfer.setData('text/plain', 'selected text');
+                return transfer;
+            }""", files)
+
+        def dispatch(event, data):
+            return page.evaluate("""([type, dataTransfer]) => document.querySelector('footer a').dispatchEvent(
+                new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer})
+            )""", [event, data])
+
+        overlay = page.locator(".file-drop-overlay")
+        selected = page.locator("[data-file-drop]")
+        text = drag([])
+        assert dispatch("dragover", text)
+        assert dispatch("drop", text)
+        expect(overlay).to_be_hidden()
+        assert selected.evaluate("input => input.files.length") == 0
+        text.dispose()
+
+        documents = drag([("first.txt", "text/plain"), ("second.txt", "text/plain")])
+        assert not dispatch("dragenter", documents)
+        expect(overlay).to_contain_text("выбрать файлы")
+        assert dispatch("dragleave", documents)
+        expect(overlay).to_be_hidden()
+        assert not dispatch("dragover", documents)
+        assert not dispatch("drop", documents)
+        expect(overlay).to_be_hidden()
+        assert selected.evaluate("input => [...input.files].map(file => file.name)") == ["first.txt", "second.txt"]
+        assert page.url == origin + "/redaction/"
+        documents.dispose()
+        page.get_by_role("button", name="Обезличить").click()
+        expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
+        expect(page.locator("#batch-results")).to_contain_text("Всего 2")
+        extra = drag([("extra.txt", "text/plain")])
+        assert not dispatch("drop", extra)
+        expect(selected).to_be_visible()
+        assert selected.evaluate("input => input.files[0].name") == "extra.txt"
+        extra.dispose()
+        page.get_by_role("button", name="Добавить в пакет").click()
+        expect(page.locator("#batch-results")).to_contain_text("Всего 3")
+
+        page.goto(origin + "/transcription/")
+        recording = drag([("record.wav", "audio/wav")])
+        assert not dispatch("dragenter", recording)
+        expect(overlay).to_contain_text("выбрать запись")
+        assert not dispatch("drop", recording)
+        assert selected.evaluate("input => input.files[0].name") == "record.wav"
+        recording.dispose()
+
+        busy = drag([("after.wav", "audio/wav")])
+        selected.evaluate("input => { input.disabled = true; }")
+        assert not dispatch("dragover", busy)
+        expect(overlay).to_be_hidden()
+        assert not dispatch("drop", busy)
+        assert selected.evaluate("input => input.files[0].name") == "record.wav"
+        selected.evaluate("input => { input.disabled = false; }")
+        busy.dispose()
+
+        multiple = drag([("one.wav", "audio/wav"), ("two.wav", "audio/wav")])
+        assert not dispatch("drop", multiple)
+        expect(page.get_by_role("alert")).to_contain_text("Перетащите одну аудио- или видеозапись.")
+        assert selected.evaluate("input => input.files[0].name") == "record.wav"
+        assert page.url == origin + "/transcription/"
+        multiple.dispose()
+        page.get_by_role("button", name="Расшифровать запись").click()
+        expect(page.get_by_role("heading", name="record.wav", level=1)).to_be_visible()
+
+
 def check_redaction_upload(browser, origin):
     for javascript in (True, False):
         with browser.new_context(java_script_enabled=javascript) as context:
@@ -184,10 +261,34 @@ def check_asr_cancellation(browser, page, origin):
         expect(without_js.get_by_role("heading", name="Обработка отменена")).to_be_visible()
 
 
+def check_batch_progress(app, page, batch_id):
+    with app.app_context(), redaction_batch.get_temp_db() as db:
+        db.execute("""UPDATE redaction_batch_files SET state='running',extracted=1,progress=78,activity=unixepoch()
+                      WHERE batch_id=? AND ordinal=1""", (batch_id,))
+    page.get_by_role("link", name="Обновить состояние").click()
+    meter = page.locator("#redaction-file-progress-1")
+    expect(meter).to_have_attribute("value", "78")
+    expect(page.locator("#batch-results")).to_contain_text("Обезличивание и проверка — 78%")
+    expect(page.locator("#batch-state-message")).to_have_text("Состояние обновлено.")
+    with app.app_context(), redaction_batch.get_temp_db() as db:
+        db.execute("UPDATE redaction_batch_files SET progress=91,activity=unixepoch() WHERE batch_id=? AND ordinal=1", (batch_id,))
+    expect(meter).to_have_attribute("value", "91", timeout=10000)
+    with app.app_context(), redaction_batch.get_temp_db() as db:
+        db.execute("UPDATE redaction_batch_files SET state='queued' WHERE batch_id=? AND ordinal=1", (batch_id,))
+
+
 def check_results(app, page, origin):
     navigations = []
     page.goto(origin + "/transcription/example")
     page.on("framenavigated", lambda frame: navigations.append(frame.url))
+    progress = page.locator("[data-asr-console] progress")
+    assert progress.get_attribute("value") is None
+    with app.app_context(), get_db() as db:
+        db.execute("""UPDATE transcripts SET progress=78,seconds=40,progress_at=unixepoch(),
+                      recognizing_at=unixepoch() WHERE id='example'""")
+    expect(progress).to_have_attribute("value", "78", timeout=10000)
+    expect(page.locator("[data-asr-percent]")).to_contain_text("Распознавание русской речи · 78%")
+    expect(page.locator("[data-asr-update]")).to_contain_text("Последний отчёт обработчика")
     back = page.get_by_role("link", name="← Мои записи")
     back.focus()
     with app.app_context():
@@ -230,6 +331,7 @@ def check_results(app, page, origin):
     expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
     batch_url = page.url
     navigations.clear()
+    check_batch_progress(app, page, int(batch_url.rsplit("/", 1)[-1]))
     page.get_by_text("Добавить файлы", exact=True).click()
     field = page.locator('#batch-upload input[type=file]')
     field.focus()
@@ -272,6 +374,7 @@ def run(directory):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or None)
             check_redaction_upload(browser, origin)
+            check_file_drop(browser, origin)
             context = browser.new_context()
             page = context.new_page()
             first_screen(page, origin, PUBLIC_ACTIONS)
@@ -290,4 +393,4 @@ def run(directory):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(directory)
-    print("45 first-screen actions, upload and ASR cancellation, stationary results, one-time downloads and session cleanup passed.")
+    print("45 first-screen actions, file drop, upload and ASR cancellation, stationary results, one-time downloads and session cleanup passed.")

@@ -287,13 +287,19 @@ class RecordingTests(unittest.TestCase):
                                      headers={"Accept": "application/json"})
         assert response.status_code == 201
         page = response.json["location"]
-        assert self.client.get(page + "/status").json["state"] == "queued"
+        queued = self.client.get(page + "/status")
+        assert queued.json["state"] == "queued" and queued.json["percent"] is None
 
         def inference(path, engine, progress, *, timestamps, check_active):
+            progress(0, -1)
+            assert self.client.get(page + "/status").json["percent"] is None
+            progress(0, 0)
+            assert self.client.get(page + "/status").json["percent"] == 0
             progress(5, 50)
             state = self.client.get(page + "/status").json
             assert state["state"] == "running" and state["stage"] == "Распознавание русской речи"
             assert state["seconds"] == 5 and state["percent"] == 50
+            assert 0 <= state["progress_age"] <= 3
             timestamps.append("[00:00:00.000 – 00:00:05.000] Результат.\n")
             return "Результат."
 

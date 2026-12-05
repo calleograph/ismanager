@@ -92,6 +92,7 @@ def init_db(db):
             state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
             result TEXT, result_size INTEGER NOT NULL DEFAULT 0, replacements INTEGER NOT NULL DEFAULT 0,
             warnings INTEGER NOT NULL DEFAULT 0, extracted INTEGER NOT NULL DEFAULT 0 CHECK(extracted IN (0,1)),
+            progress INTEGER, activity INTEGER,
             transfer TEXT, transfer_until INTEGER,
             UNIQUE(batch_id,ordinal), UNIQUE(batch_id,ext,fingerprint)
         );
@@ -101,15 +102,26 @@ def init_db(db):
             token TEXT NOT NULL, file_id INTEGER NOT NULL REFERENCES redaction_batch_files(id) ON DELETE CASCADE,
             PRIMARY KEY(batch_id,token)
         );
+        CREATE TABLE IF NOT EXISTS redaction_inline_progress (
+            owner TEXT NOT NULL, nonce TEXT NOT NULL, phase TEXT NOT NULL, progress INTEGER, activity INTEGER NOT NULL,
+            PRIMARY KEY(owner,nonce)
+        );
         COMMIT;
     """)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(redaction_batch_files)")}
+        for column in ("progress", "activity"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE redaction_batch_files ADD COLUMN {column} INTEGER")
+        db.execute("PRAGMA user_version=1")
 
 
 def connect_temp(directory=None):
     db = sqlite3.connect(temp_directory(directory) / "queue.sqlite3", timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='redaction_batches'").fetchone():
+    if not db.execute("PRAGMA user_version").fetchone()[0]:
         init_db(db)
     return db
 
@@ -141,6 +153,9 @@ def expire(db, directory):
     if db.execute("SELECT 1 FROM redaction_batches WHERE expires<=unixepoch() LIMIT 1").fetchone():
         with db:
             db.execute("DELETE FROM redaction_batches WHERE expires<=unixepoch()")
+    if db.execute("SELECT 1 FROM redaction_inline_progress WHERE activity<=unixepoch()-180 LIMIT 1").fetchone():
+        with db:
+            db.execute("DELETE FROM redaction_inline_progress WHERE activity<=unixepoch()-180")
     existing = {str(row[0]) for row in db.execute("SELECT id FROM redaction_batches")}
     for path in directory.iterdir():
         if re.fullmatch(r"[1-9][0-9]{0,14}", path.name) and path.name not in existing:
@@ -221,14 +236,22 @@ def work(db, directory):
     if not db.execute(queue).fetchone():
         return False
     with db:
-        item = db.execute(f"""UPDATE redaction_batch_files SET state='running',attempts=attempts+1,extracted=0
+        item = db.execute(f"""UPDATE redaction_batch_files SET state='running',attempts=attempts+1,extracted=0,
+                                progress=NULL,activity=unixepoch()
                             WHERE id=({queue}) RETURNING id,ext,source,batch_id""").fetchone()
     if item is None:
         return False
     folder = Path(directory) / str(item["batch_id"])
     path = folder / item["source"]
     output = folder / (item["source"] + ".txt")
-    checked = 0
+    checked, activity_at = 0, time.monotonic()
+
+    def report_progress(progress=None):
+        nonlocal activity_at
+        activity_at = time.monotonic()
+        with db:
+            db.execute("""UPDATE redaction_batch_files SET activity=unixepoch(),progress=coalesce(?,progress)
+                          WHERE id=? AND state='running'""", (progress,item["id"]))
 
     def check_active():
         nonlocal checked
@@ -237,13 +260,16 @@ def work(db, directory):
             checked = now
             if not active(db, item["batch_id"]):
                 raise BatchCancelled
+            if now - activity_at >= 5:
+                report_progress()
 
     def mark_extracted():
         with db:
-            db.execute("UPDATE redaction_batch_files SET extracted=1 WHERE id=?", (item["id"],))
+            db.execute("UPDATE redaction_batch_files SET extracted=1,activity=unixepoch() WHERE id=?", (item["id"],))
 
     try:
-        result, stats, notes = redact_file(path, item["ext"], on_extracted=mark_extracted, check_active=check_active)
+        result, stats, notes = redact_file(path, item["ext"], on_extracted=mark_extracted,
+                                          on_progress=report_progress, check_active=check_active)
         # The raw upload can be discarded before publishing any derived result.
         path.unlink(missing_ok=True)
         if not active(db, item["batch_id"]):
@@ -413,7 +439,8 @@ def batch(batch_id, *, error=""):
     total = sum(counts.values())
     last_page = max(1,(total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(last_page,max(1,request.args.get("page",1,type=int)))
-    files = db.execute("""SELECT ordinal,ext,state,error,replacements,warnings,extracted FROM redaction_batch_files
+    files = db.execute("""SELECT ordinal,ext,state,error,replacements,warnings,extracted,progress,
+                            unixepoch()-activity AS activity_age FROM redaction_batch_files
                           WHERE batch_id=? AND ordinal>? ORDER BY ordinal LIMIT ?""",
                        (batch_id,(page-1)*PAGE_SIZE,PAGE_SIZE)).fetchall()
     template = "redaction/batch_results.html" if request.headers.get("X-IS-Fragment") == "batch-results" else "redaction/batch.html"

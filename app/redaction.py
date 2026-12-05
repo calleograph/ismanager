@@ -1,9 +1,12 @@
 """Render verified redaction results once, without a server history."""
+from contextlib import suppress
 import hashlib
 from os import SEEK_END
 import re
 import secrets
+import sqlite3
 import tempfile
+import time
 from zipfile import is_zipfile
 
 from flask import Blueprint, Response, abort, current_app, render_template, request, session
@@ -33,8 +36,7 @@ INPUT_HINTS = {
 def page(*, record=None, error="", error_field="", status=200, ticket=""):
     return render_template("redaction/index.html", record=record, ticket=ticket,
                            error=error, error_field=error_field, hints=INPUT_HINTS, text_limit=MAX_TEXT,
-                           file_limit=BATCH_MAX_BYTES, inline_file_bytes=redaction_batch.INLINE_FILE_BYTES,
-                           table_formats=sorted(LARGE_TABLE_FORMATS), profiles=PROFILES, formats=SUPPORTED,
+                           file_limit=BATCH_MAX_BYTES, profiles=PROFILES, formats=SUPPORTED,
                            categories=CATEGORIES, groups=GROUPS, nonce=secrets.token_hex(16)), status, {
                                "X-IS-Fragment": "redaction-form",
                            }
@@ -64,6 +66,24 @@ def index():
     groups = request.form.getlist("groups") if request.form.get("groups_shown") else None
     custom = profile != "faceless" or bool(glossary.strip()) or (groups is not None and set(groups) != GROUPS.keys())
     field = "file" if files else "text"
+    identity = redaction_batch.owner() if inline_upload and files else None
+    last_progress = 0
+
+    def report(phase, progress=None):
+        nonlocal last_progress
+        if not identity:
+            return
+        last_progress = time.monotonic()
+        with suppress(sqlite3.OperationalError), redaction_batch.get_temp_db() as db:
+            db.execute("""INSERT INTO redaction_inline_progress(owner,nonce,phase,progress,activity)
+                          VALUES(?,?,?,?,unixepoch()) ON CONFLICT(owner,nonce) DO UPDATE SET
+                          phase=excluded.phase,progress=excluded.progress,activity=excluded.activity""",
+                       (identity,nonce,phase,progress))
+
+    def reading_activity():
+        if time.monotonic() - last_progress >= 5:
+            report("reading")
+
     try:
         if files:
             upload = files[0]
@@ -87,14 +107,20 @@ def index():
                     redaction_batch.reserve_batch(single_file=True, nonce=nonce), [upload], inline=inline_upload, nonce=nonce,
                 )
             policy = policy_for(profile, glossary, groups)
+            report("reading")
             with tempfile.NamedTemporaryFile(prefix="ismanager-upload-", dir=redaction_batch.temp_directory()) as local:
                 while chunk := upload.stream.read(redaction_batch.CHUNK):
                     local.write(chunk)
                 local.flush()
                 source, note, table_secrets = extract_isolated(
                     local.name, ext, with_counts=True, timeout=63, inline=True, scratch_dir=redaction_batch.temp_directory(),
+                    check_active=reading_activity if identity else None,
                 )
-            result, stats, notes = analyze_document(source, policy, table_secrets, note, timeout=65)
+            report("checking")
+            result, stats, notes = analyze_document(
+                source, policy, table_secrets, note, timeout=65,
+                on_progress=(lambda percent: report("checking", percent)) if identity else None,
+            )
         else:
             analyzed = analyze(source, profile, glossary, groups)
             result, stats, notes = analyzed.text, analyzed.stats(), analyzed.warnings
@@ -111,11 +137,26 @@ def index():
         return page(error=str(exc), error_field=exc.field, status=422)
     except ValueError as exc:
         return page(error=str(exc), error_field=field, status=422)
+    finally:
+        if last_progress:
+            with suppress(sqlite3.OperationalError), redaction_batch.get_temp_db() as db:
+                db.execute("DELETE FROM redaction_inline_progress WHERE owner=? AND nonce=?", (identity, nonce))
     if len(result.encode("utf-8")) > MAX_INLINE_RESULT:
         return page(error="Слишком большой результат для одной страницы. Загрузите файл для фоновой обработки.",
                     error_field=field, status=422)
     record = {"profile": profile, "stats": stats, "notes": notes, "result": result}
     return page(record=record, ticket=export_signer().dumps([export_scope(), result_hash(result)]))
+
+
+@bp.get("/progress/<nonce>")
+def inline_progress(nonce):
+    if not re.fullmatch("[0-9a-f]{32}", nonce):
+        abort(404)
+    row = redaction_batch.get_temp_db().execute(
+        """SELECT phase,progress,unixepoch()-activity AS age FROM redaction_inline_progress
+           WHERE owner=? AND nonce=? AND activity>unixepoch()-180""", (redaction_batch.owner(),nonce),
+    ).fetchone()
+    return dict(row) if row else ("", 204)
 
 
 def export_signer():

@@ -87,6 +87,9 @@ def test_batch_routes_results_errors_and_one_time_transfer(setup,monkeypatch,cap
                      headers={"X-CSRF-Token":csrf,"X-Upload-Key":secrets.token_hex(16)})
     assert bad.json["ordinal"] == 4 and "64" in bad.json["error"]
     assert alice.get(where+"/archive.zip").status_code == 404
+    queued = alice.get(where).get_data(as_text=True)
+    assert "Завершено 1 из 4 файлов" in queued
+    assert 'id="redaction-batch-progress" max="4" value="1"' in queued
 
     def redact(path,ext,**options):
         assert ext=="txt" and (path.stat().st_mode & 0o777)==0o600

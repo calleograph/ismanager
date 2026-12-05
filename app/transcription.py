@@ -174,14 +174,16 @@ def job_report(job):
     active = state in {"queued", "running"}
     until = int(time.time()) if active else job["finished_at"]
     elapsed = max(0, until - job["accepted_at"]) if until and job["accepted_at"] else None
+    percent = job["progress"] if job["progress"] >= 0 and (job["recognizing_at"] or state == "done") else None
+    progress_age = max(0, until - job["progress_at"]) if state == "running" and job["progress_at"] else None
     counters = public_counters(worker_info(_data())) if active else {}
     return dict(state=state, stage=stage, events=events, elapsed=elapsed, seconds=job["seconds"],
-                percent=job["progress"], resources=counters)
+                percent=percent, progress_age=progress_age, resources=counters)
 
 
 @bp.get("/<job_id>/status")
 def job_status(job_id):
-    row = get_db().execute("""SELECT status,accepted_at,started_at,recognizing_at,finished_at,seconds,progress
+    row = get_db().execute("""SELECT status,accepted_at,started_at,recognizing_at,finished_at,seconds,progress,progress_at
                               FROM transcripts WHERE id=? AND owner=?""", (job_id, g.user["id"])).fetchone()
     if row is None:
         abort(404)
@@ -268,7 +270,7 @@ def retry(job_id):
     db = get_db()
     with db:
         changed = db.execute("UPDATE transcripts SET status='queued',progress=0,seconds=0,recoveries=0,error='',"
-                             "accepted_at=unixepoch(),started_at=NULL,recognizing_at=NULL,finished_at=NULL "
+                             "accepted_at=unixepoch(),started_at=NULL,recognizing_at=NULL,finished_at=NULL,progress_at=NULL "
                              "WHERE id=? AND owner=? AND status='failed'", (job_id, g.user["id"])).rowcount
     if not changed:
         abort(409)
