@@ -44,9 +44,17 @@ ADMIN_PAGES = {
     "admin.index": None, "admin.directories": None, "admin.profile": "profile_id",
     "admin.users": None, "admin.journal": None, "admin.storage": None,
     "admin.storage_edit": "resource_id", "admin.watches": None, "admin.watch_edit": "rule_id",
+    "admin.llm_index": None, "admin.llm_profile": "profile_id",
 }
 ADMIN_KINDS = {"admin.storage_edit": {"local", "smb"},
                "admin.watches": {"transcription", "redaction"}, "admin.watch_edit": {"transcription", "redaction"}}
+
+
+def admin_filter(endpoint):
+    if endpoint == "admin.llm_index":
+        from .llm_admin import TABS
+        return "tab", TABS
+    return "kind", ADMIN_KINDS.get(endpoint, ())
 
 
 def remember_admin_page():
@@ -57,8 +65,9 @@ def remember_admin_page():
     object_id = (request.view_args or {}).get(id_key) if id_key else None
     if object_id is not None and not 0 < object_id < 2**63:
         return
-    kind = request.args.get("kind")
-    session["admin_return"] = (endpoint, object_id, kind if kind in ADMIN_KINDS.get(endpoint, ()) else None)
+    param, allowed = admin_filter(endpoint)
+    value = request.args.get(param)
+    session["admin_return"] = (endpoint, object_id, value if value in allowed else None)
 
 
 def after_signin(user_id, default="dashboard"):
@@ -67,13 +76,14 @@ def after_signin(user_id, default="dashboard"):
         return redirect(url_for("auth.account"))
     target = session.pop("admin_return", None)
     if target and target[0] in ADMIN_PAGES:
-        endpoint, object_id, kind = target
+        endpoint, object_id, value = target
         args: dict[str, Any] = {}
         id_key = ADMIN_PAGES[endpoint]
         if id_key and isinstance(object_id, int) and 0 < object_id < 2**63:
             args[id_key] = object_id
-        if kind in ADMIN_KINDS.get(endpoint, ()):
-            args["kind"] = kind
+        param, allowed = admin_filter(endpoint)
+        if value in allowed:
+            args[param] = value
         return redirect(url_for(endpoint, **args))
     return redirect(url_for(default))
 

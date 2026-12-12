@@ -174,6 +174,18 @@ def test_csv_padding_never_removes_spaces_inside_cells_or_unquoted_fields():
     assert rows == [["  начало", value, "  конец"]]
 
 
+@pytest.mark.parametrize("heading", ["Key;Value", "Property Name;Value", "Наименование;Значение", "Имя поля;Значение"])
+def test_property_tables_mask_secret_rows_and_independent_secret_columns(heading):
+    text = (heading + ";PIN;Комментарий\n"
+            "Статус;Запланировано;9351;Сначала blue otter\n"
+            "Пароль;blue otter;8372;Готово\n"
+            "API_KEY;rain fern;3081;Повтор rain fern")
+    result, _ = extract("csv", text.encode())
+    assert "Запланировано" in result and "Готово" in result
+    for value in ("9351", "8372", "3081", "blue otter", "rain fern"):
+        assert value not in result
+
+
 @pytest.mark.parametrize("ext", ["csv", "tsv"])
 def test_csv_quoted_separator_hint_is_used_with_cr_only_records(ext):
     data = '\r  "sep = :"  \rНомер:Ключ:Описание\rZ77:alfa123:"часть 1: часть 2"\r'

@@ -124,6 +124,12 @@ def test_statistics_keep_metadata_without_upstream_details_or_secret_values(db):
     assert row == {"profile_id": profile_id, "name": "Рабочий шлюз", "task": "protocol", "requests": 2,
                    "succeeded": 1, "failed": 1, "input_tokens": 123, "output_tokens": 15, "latency_ms": 30}
     assert catalog.get_profile(db, profile_id)["last_check"]["error"] == "error"
+    queries = []
+    db.set_trace_callback(queries.append)
+    [item] = catalog.list_profiles(db)
+    db.set_trace_callback(None)
+    assert len(queries) == 1
+    assert item == catalog.get_profile(db, profile_id)
     assert any(event["error_label"] == "Провайдер отклонил ключ API." for event in catalog.diagnostics(db))
     assert "fictional secret" not in "\n".join(db.iterdump())
     catalog.delete_profile(db, profile_id)

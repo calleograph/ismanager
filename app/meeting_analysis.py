@@ -379,16 +379,23 @@ def _source_rows(lines):
 
 def _split_rows(rows, limit):
     for row in rows:
-        rest = row["text"]
-        while len(_dump({"id": row["id"], "text": rest})) > limit:
-            # Retain the original evidence number even if one unusually long utterance spans requests.
-            end = min(len(rest), limit // 2)
-            cut = rest.rfind(" ", end // 2, end + 1)
-            end = cut if cut != -1 else end
-            yield {"id": row["id"], "text": rest[:end]}
-            rest = rest[end:].lstrip()
-        if rest:
-            yield {"id": row["id"], "text": rest}
+        text = row["text"]
+        start = 0
+        while start < len(text):
+            # Only serialize a tail that might fit. A long unpunctuated utterance can span many requests.
+            if len(text) - start <= limit:
+                tail = {"id": row["id"], "text": text[start:]}
+                if len(_dump(tail)) <= limit:
+                    yield tail
+                    break
+            end = min(len(text), start + limit // 2)
+            cut = text.rfind(" ", (start + end) // 2, end + 1)
+            if cut != -1:
+                end = cut
+            yield {"id": row["id"], "text": text[start:end]}
+            start = end
+            while start < len(text) and text[start].isspace():
+                start += 1
 
 
 def _groups(values, limit, *, measure=_dump):

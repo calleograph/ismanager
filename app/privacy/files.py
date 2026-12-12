@@ -157,7 +157,11 @@ TABLE_CAPTIONS = frozenset({
 
 
 # Property catalogs describe the sensitivity of the value on the same row.
-_ROW_TYPE = re.compile(r"(?:data )?(?:type|category|classification|kind|field)|тип(?: данных)?|категория(?: данных)?|классификация|поле|параметр")
+_ROW_TYPE = re.compile(
+    r"(?:data )?(?:type|category|classification|kind|field)|key|name|field name|(?:property|parameter|attribute)(?: name)?|"
+    r"тип(?: данных)?|категория(?: данных)?|классификация|ключ|поле|параметр|свойство|атрибут|"
+    r"(?:имя|название|наименование)(?: поля| параметра| свойства| атрибута)?"
+)
 _ROW_ACTION = re.compile(r"(?:(?:expected|required) )?(?:action|treatment)|(?:(?:ожидаемое|требуемое) )?(?:действие|обработка)")
 _ROW_VALUE = re.compile(r"(?:[a-zа-яё]+ ){0,3}(?:value|значение)|образец|пример")
 _HIDE = re.compile(r"маскир|скры|замен|удал|обезлич|псевдоним|выявлени|не (?:публиков|вывод|передав)|\b(?:hide|mask|redact|replace|remove|protect|pseudonym|flag for review)")
@@ -185,7 +189,7 @@ class Table:
         if schema:
             self.value_cols, self.type_cols, self.action_cols = value_cols, type_cols, action_cols
         row_sensitive = any(
-            (col in self.type_cols and _SENSITIVE_TYPE.search(v))
+            (col in self.type_cols and (_SENSITIVE_TYPE.search(v) or header(v, False)))
             or (col in self.action_cols and _HIDE.search(v)
                 and not re.search(r"(?:не |do not )(?:маскир|скры|удал|замен|mask|redact)", v))
             for col, v in enumerate(labels)
@@ -193,14 +197,14 @@ class Table:
         fields = []
         for col, value in enumerate(values):
             flat = re.sub(r"\r\n|[\r\n\t]", " ", value)
-            if not schema and (col in self.secrets or (row_sensitive and col in self.value_cols)):
+            if col in self.secrets or (not schema and row_sensitive and col in self.value_cols):
                 if value.strip() and value.strip() != MASK:
                     self.out.masked_cells += 1
                     self.out.remember(value)
                     if flat != value:
                         self.out.remember(flat)
                 flat = MASK if value.strip() else ""
-            elif not self.value_cols and header(value, header_row):
+            elif (schema or not self.value_cols) and header(value, header_row):
                 last = merged.get(col, col) if merged else col
                 self.secrets.update(range(col, last + 1))
             fields.append(flat)
@@ -979,11 +983,11 @@ def _extract_with_count(ext, data, *, batch, inline=False):
 
 def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, inline=False,
                      check_active=None, scratch_dir=None):
-    """Read a staged file. Optionally include the number of masks applied during table extraction."""
+    """Read a staged path or an already opened upload descriptor owned by the caller."""
     if not isinstance(ext, str) or ext.lower().lstrip(".") not in SUPPORTED:
         raise FileError("Формат файла не поддерживается.")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.dup(path) if isinstance(path, int) else os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         raise FileError("Не удалось открыть загруженный файл.") from None
     info = os.fstat(fd)
@@ -991,7 +995,8 @@ def extract_isolated(path, ext, *, batch=True, with_counts=False, timeout=None, 
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
         os.close(fd)
         raise FileError(f"Требуется обычный непустой файл до {limit // 1024**2} МиБ.")
-    scratch_dir = Path(path).parent if check_active and scratch_dir is None else scratch_dir
+    if check_active and scratch_dir is None and not isinstance(path, int):
+        scratch_dir = Path(path).parent
     with os.fdopen(fd, "rb") as source, tempfile.TemporaryDirectory(prefix="ismanager-extract-", dir=scratch_dir) as staging:
         args = [sys.executable, "-m", "app.privacy.files", ext]
         if batch:

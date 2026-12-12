@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import io
+import os
 from pathlib import Path
 import re
 import secrets
@@ -263,6 +264,25 @@ def test_cleaner_removes_directory_left_by_interrupted_cancellation(setup):
         assert (directory/str(batch)).is_dir()
         jobs.expire(db,directory)
     assert not (directory/str(batch)).exists()
+
+
+def test_cleaner_reaps_abandoned_inline_files_only(setup):
+    _, _, _, directory = setup
+    with closing(jobs.connect_temp(directory)) as db:
+        stale = directory / "ismanager-extract-old_1234"
+        stale.mkdir()
+        (stale / "page").write_bytes(b"synthetic scan")
+        previous_upload = directory / "ismanager-upload-old_4321"
+        previous_upload.write_bytes(b"synthetic upload")
+        unrelated = directory / "unrelated"
+        unrelated.mkdir()
+        fresh = directory / "ismanager-extract-new_1234"
+        fresh.mkdir()
+        for path in (stale, previous_upload, unrelated):
+            os.utime(path, (1, 1))
+        jobs.expire(db, directory)
+        assert not stale.exists() and not previous_upload.exists()
+        assert fresh.exists() and unrelated.exists()
 
 
 def test_isolated_parser_checks_cancellation_and_removes_scratch(tmp_path):

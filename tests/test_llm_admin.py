@@ -14,6 +14,17 @@ def gateway(*answers):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append((self.path, dict(self.headers), None))
+            payload = json.dumps({"data": [
+                {"id": "sample-B"}, {"id": "sample-A"}, {"id": "sample-A"}, {"id": "bad\nname"},
+                {"id": "other", "type": "embedding"}, {"id": "test-api-key"}, {"id": "test-header-value"},
+            ]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, dict(self.headers), body))
@@ -50,6 +61,34 @@ def fields(base):
         "summary_max_tokens": "510", "protocol_max_tokens": "360", "map_max_tokens": "280",
         "header_name": ["X-Project-ID", ""], "header_value": ["test-header-value", ""],
     }
+
+
+def test_model_list_uses_form_without_saving_or_forwarding_secrets_on_address_change(tmp_path):
+    app = create_app(dict(TESTING=True, DATA_DIR=tmp_path, SECRET_KEY=secrets.token_hex(32)))
+    client, _ = first_login(app)
+    path = "/admin/llm/connections/new/"
+    csrf = token(client.get(path))
+    with gateway() as (base, calls):
+        form = fields(base) | {"action": "models", "name": "", "model": ""}
+        assert client.post(path, data=form).status_code == 400
+        assert not calls
+        form["csrf_token"] = csrf
+        response = client.post(path, data=form)
+        assert response.json == {"models": ["sample-A", "sample-B"]}
+        assert calls[0][0] == "/v1/models"
+        assert calls[0][1]["Authorization"] == "Bearer test-api-key"
+        with app.app_context():
+            assert not llm_catalog.list_profiles(get_db())
+        assert client.post(path, data=fields(base) | {"csrf_token": csrf}).status_code == 303
+        path = "/admin/llm/connections/1/"
+        form.update(api_key="", header_value=["", ""], base_url=base + "/chat/completions")
+        assert client.post(path, data=form).status_code == 200
+        assert calls[-1][1]["X-Project-ID"] == "test-header-value"
+        assert calls[-1][1]["Authorization"] == "Bearer test-api-key"
+        form.update(base_url=base + "/another")
+        assert client.post(path, data=form).status_code == 200
+        assert calls[-1][0] == "/v1/another/models"
+        assert "Authorization" not in calls[-1][1] and "X-Project-ID" not in calls[-1][1]
 
 
 def test_llm_admin_catalog_assignments_and_diagnostics(tmp_path):

@@ -6,6 +6,24 @@ const redactionError = document.getElementById('redaction-error');
 const hints = JSON.parse(redactionForm.dataset.hints);
 const sourceField = redactionForm.elements.text;
 const fileField = redactionForm.elements.file;
+const lengthHint = document.getElementById('redaction-length');
+const textLimit = Number(redactionForm.dataset.textLimit);
+const submitRedaction = redactionForm.querySelector('button[type=submit]');
+
+function sourceLength() {
+  const text = sourceField.value;
+  return text.length - (text.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length || 0);
+}
+
+function showLength() {
+  const count = sourceLength();
+  lengthHint.hidden = false;
+  lengthHint.textContent = count.toLocaleString('ru') + ' / ' + textLimit.toLocaleString('ru');
+  lengthHint.classList.toggle('over-limit', count > textLimit);
+}
+sourceField.addEventListener('input', showLength);
+redactionForm.addEventListener('reset', () => queueMicrotask(showLength));
+showLength();
 
 function clearError() {
   redactionError.textContent = '';
@@ -33,8 +51,7 @@ redactionForm.addEventListener('submit', async event => {
     else if (!file.size) message = hints.empty_file;
     else if (file.size > Number(redactionForm.dataset.limit)) message = hints.large_file;
   } else {
-    const limit = Number(redactionForm.dataset.textLimit);
-    if (sourceField.value.length > limit && Array.from(sourceField.value).length > limit) message = hints.long;
+    if (sourceLength() > textLimit) message = hints.long;
   }
   event.preventDefault();
   if (message) {
@@ -79,6 +96,7 @@ redactionForm.addEventListener('submit', async event => {
   }
   if (file) pollTimer = setTimeout(pollProgress, 1200);
   fileField.disabled = true;
+  submitRedaction.disabled = true;
   sourceField.readOnly = true;
   try {
     const response = await fetch(redactionForm.action, {
@@ -143,6 +161,7 @@ redactionForm.addEventListener('submit', async event => {
     redactionForm.removeAttribute('aria-busy');
     redactionStatus.textContent = '';
     fileField.disabled = false;
+    submitRedaction.disabled = false;
     sourceField.readOnly = false;
     if (fileField.getAttribute('aria-invalid') === 'true') fileField.focus();
     showFileActions();
@@ -152,10 +171,16 @@ redactionForm.addEventListener('input', clearError);
 
 function showFileActions() {
   redactionForm.querySelector('.redact-settings').hidden = fileField.files.length > 1;
+  redactionForm.querySelector('[data-batch-policy]').hidden = fileField.files.length < 2;
 }
 
 fileField.addEventListener('change', showFileActions);
 showFileActions();
+redactionForm.addEventListener('change', () => {
+  if (!fileField.files.length && !sourceField.value && !redactionForm.elements.glossary.value) {
+    redactionForm.dispatchEvent(new Event('is-manager:saved', {bubbles: true}));
+  }
+});
 
 document.addEventListener('submit', event => {
   const form = event.target.closest('[data-redaction-export]');

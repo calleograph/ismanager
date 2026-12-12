@@ -105,7 +105,7 @@
     busy = true;
     uploadVersion++;
     field.disabled = true;
-    const button = form.querySelector('button');
+    const button = form.querySelector('button[type=submit]');
     button.disabled = true;
     if (starting) form.elements.text.readOnly = true;
     try {
@@ -138,6 +138,7 @@
         location.assign(address.url);
       } else {
         field.value = '';
+        field.dispatchEvent(new Event('change', {bubbles:true}));
         status.textContent = 'Загрузка завершена. Проверьте результат по каждому файлу в таблице.';
       }
     } catch (error) {

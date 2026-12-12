@@ -29,6 +29,9 @@ RESERVED_HEADERS = {
     "upgrade", "trailer", "expect", "te", "x-api-key", "anthropic-version", "forwarded",
 }
 ERRORS = {
+    "catalog_unavailable": "Провайдер не вернул каталог моделей. Проверьте адрес API или введите идентификатор вручную.",
+    "catalog_forbidden": "У ключа нет доступа к списку моделей. Проверьте права или укажите идентификатор вручную.",
+    "catalog_empty": "В ответе нет подходящих моделей. Введите идентификатор вручную.",
     "endpoint": "Укажите корректный HTTP(S)-адрес API без логина, пароля и параметров запроса.",
     "http_disabled": "Для адреса HTTP включите разрешение HTTP в настройках подключения.",
     "headers": "Проверьте имена и значения дополнительных заголовков. Служебные заголовки задаёт IS Manager.",
@@ -134,6 +137,65 @@ def validate_headers(headers):
     return clean
 
 
+def _target(profile):
+    kind = profile.get("api_type", "openai_compatible")
+    key = profile.get("api_key", "")
+    url = urlsplit(validate_endpoint(profile.get("base_url", ""), kind, allow_http=profile.get("allow_http", False)))
+    headers = validate_headers(profile.get("headers", {}))
+    if kind == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
+        if key:
+            headers["x-api-key"] = key
+    elif key:
+        headers["Authorization"] = "Bearer " + key
+    return url, headers
+
+
+def list_models(profile):
+    url, headers = _target(profile)
+    suffix = "/messages" if profile["api_type"] == "anthropic" else "/chat/completions"
+    base = url.path.removesuffix(suffix)
+    opencode = url.hostname == "opencode.ai" and base in {
+        "/inference/openai/v1", "/inference/anthropic/v1",
+        "/inference/go/openai/v1", "/inference/go/anthropic/v1",
+    }
+    if opencode:
+        base = "/inference/go/v1" if base.startswith("/inference/go/") else "/inference/v1"
+    headers["Accept"] = "application/json"
+    status, _, raw = _exchange(url._replace(path=base + "/models"), headers, None, 8,
+                               time.monotonic() + 8, profile.get("ca_pem", ""))
+    if not 200 <= status < 300:
+        if status in (404, 405):
+            raise LlmError("catalog_unavailable")
+        if status == 403:
+            raise LlmError("catalog_forbidden")
+        raise LlmError("redirect" if 300 <= status < 400 else HTTP_ERRORS.get(status, "provider_error"))
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise LlmError("catalog_unavailable") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise LlmError("catalog_unavailable")
+    ids = set()
+    secrets = [value for value in (profile.get("api_key"), *profile.get("headers", {}).values()) if value]
+    for model in payload["data"]:
+        if not isinstance(model, dict):
+            continue
+        name = model.get("id")
+        if not isinstance(name, str) or not 1 <= len(name) <= 256 or not name.isprintable() or name.strip() != name:
+            continue
+        if any(name == value or (len(value) >= 8 and value in name) for value in secrets):
+            continue
+        if model.get("type") in ("embedding", "decision", "image", "audio", "video"):
+            continue
+        if opencode and (name.endswith("-free") or name == "big-pickle"):
+            continue
+        ids.add(name)
+    if not ids:
+        raise LlmError("catalog_empty")
+    return sorted(ids, key=str.casefold)
+
+
 def _exchange(url, headers, body, timeout, deadline, ca_pem):
     def seconds():
         remaining = deadline - time.monotonic()
@@ -164,8 +226,11 @@ def _exchange(url, headers, body, timeout, deadline, ca_pem):
             timer.daemon = True
             timer.start()
             try:
-                data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
-                connection.request("POST", url.path, data, headers)
+                if body is None:
+                    connection.request("GET", url.path, headers=headers)
+                else:
+                    data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
+                    connection.request("POST", url.path, data, headers)
                 with connection.getresponse() as response:
                     mime = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
                     limit = MAX_RESPONSE if 200 <= response.status < 300 else 8192
@@ -303,15 +368,8 @@ def complete(profile, system, user, *, purpose="protocol", max_tokens=None, sche
     if (not model or len(model) > 256 or any(ord(char) < 32 for char in model)
             or len(key) > 4096 or any(not 33 <= ord(char) <= 126 for char in key)):
         raise LlmError("not_configured")
-    url = urlsplit(validate_endpoint(profile.get("base_url", ""), kind, allow_http=profile.get("allow_http", False)))
-    headers = validate_headers(profile.get("headers", {}))
+    url, headers = _target(profile)
     headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
-    if anthropic:
-        headers["anthropic-version"] = "2023-06-01"
-        if key:
-            headers["x-api-key"] = key
-    elif key:
-        headers["Authorization"] = "Bearer " + key
     try:
         system, _ = mask_secrets(system)
         user, _ = mask_secrets(user)

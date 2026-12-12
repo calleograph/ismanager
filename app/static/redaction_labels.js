@@ -11,6 +11,7 @@
   if (!location.pathname.startsWith('/redaction/')) return;
   window.addEventListener('pagehide', () => {
     document.querySelector('.redact-result')?.remove();
+    document.querySelector('.file-selection')?.replaceChildren();
     for (const field of document.querySelectorAll('#redaction-form textarea, input[type=file]')) {
       field.value = '';
     }

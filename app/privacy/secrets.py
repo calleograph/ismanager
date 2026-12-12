@@ -317,18 +317,25 @@ _FIELD = re.compile(
 )
 _QUOTED = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|«[^»]*»''')
 _REDACTED = "[секрет удалён]"
+_BLOCK = re.compile(r"\s*(?:([|>][+-]?\d?)\s*)?")
+_NUMBER = re.compile(r"\d+(?=\s*[,}])")
+_DELIMITER = re.compile(r"""\t|[;&,](?=\s*["']?[\w.-]{1,64}["']?\s*[:=])""")
+_BLANK = re.compile(r"\s*")
 
 
 def explicit_fields(text):
     import json
 
-    pos = 0
+    pos = line_end = 0
     while match := _FIELD.search(text, pos):
         start = match.end()
-        end = text.find("\n", start)
-        end = len(text) if end < 0 else end
-        line = text[start:end].strip()
-        if not line or re.fullmatch(r"[|>][+-]?\d?", line):
+        # A compact JSON export can have thousands of fields on one line.
+        if start > line_end:
+            line_end = text.find("\n", start)
+            if line_end < 0:
+                line_end = len(text)
+        end = line_end
+        if block := _BLOCK.fullmatch(text, start, end):
             parent = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
             indent = len(parent) - len(parent.lstrip(" \t"))
             first = end + 1
@@ -337,30 +344,30 @@ def explicit_fields(text):
                 stop = len(text) if stop < 0 else stop
                 following = text[end + 1:stop]
                 if following.strip() and len(following) - len(following.lstrip(" \t")) <= indent:
-                    if end + 1 == first and not line:
+                    if end + 1 == first and not block[1]:
                         end = stop
                     break
                 end = stop
         elif text[start] in ('"', "'", '«') and (quoted := _QUOTED.match(text, start)):
             start, end = start + 1, quoted.end() - 1
         elif text.startswith(_REDACTED, start):
-            tail = text[start + len(_REDACTED):end]
-            if not tail.strip() or tail.startswith((",", ";", "}", "\t")):
-                end = start + len(_REDACTED)
+            tail = start + len(_REDACTED)
+            if text.startswith((",", ";", "}", "\t"), tail) or _BLANK.fullmatch(text, tail, end):
+                end = tail
         elif text[start] in '{[':
             try:
                 _, end = json.JSONDecoder().raw_decode(text, start)
             except (ValueError, RecursionError):
                 pass
         elif text[start:start + 1].isdigit() and text[match.start():match.start() + 1] == '"':
-            number = re.match(r'\d+(?=\s*[,}])', text[start:end])
+            number = _NUMBER.match(text, start, end)
             if number:
-                end = start + number.end()
+                end = number.end()
         else:
             # Retain distinct TSV columns, URL parameters and configuration fields.
-            delimiter = re.search(r"""\t|[;&,](?=\s*["']?[\w.-]{1,64}["']?\s*[:=])""", text[start:end])
+            delimiter = _DELIMITER.search(text, start, end)
             if delimiter:
-                end = start + delimiter.start()
+                end = delimiter.start()
         pos = max(match.end(), end)
         if start < end and text[start:end].strip() not in ("", _REDACTED):
             yield Found(start, end, "secret", "ticket_field")

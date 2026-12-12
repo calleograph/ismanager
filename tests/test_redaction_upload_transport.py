@@ -2,7 +2,6 @@ from contextlib import closing
 import io
 import re
 import secrets
-from pathlib import Path
 
 import pytest
 
@@ -50,10 +49,13 @@ def test_native_and_header_uploads_return_verifiable_results_without_storage(bro
     app, client, csrf = browser
     seen = []
 
-    def extract(name, ext, **options):
-        seen.append((ext, Path(name).read_bytes()))
-        return "исходник", "", {}
+    def extract(descriptor, ext, **options):
+        assert isinstance(descriptor, int)
+        text, note, masks = real_extract(descriptor, ext, **options)
+        seen.append((ext, text))
+        return text, note, masks
 
+    real_extract = redaction.extract_isolated
     monkeypatch.setattr(redaction, "extract_isolated", extract)
     monkeypatch.setattr(redaction, "analyze_document", lambda *args, **kwargs: ("Проверено", {}, []))
     nonce = secrets.token_hex(16)
@@ -67,7 +69,7 @@ def test_native_and_header_uploads_return_verifiable_results_without_storage(bro
         assert response.status_code == 200
         assert response.headers["X-IS-Fragment"] == "redaction-form"
         assert "Проверено" in response.get_data(as_text=True)
-    assert seen == [("txt", b"field;value\nexample;private")] * 3
+    assert seen == [("txt", "field;value\nexample;private")] * 3
     with app.app_context():
         assert not get_db().execute("SELECT 1 FROM sqlite_schema WHERE name='redactions'").fetchone()
 

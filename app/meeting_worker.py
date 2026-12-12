@@ -69,6 +69,12 @@ def work(db, secret, root=None):
                 return True
         if item["watch_id"] is not None:
             if not folder_watch.publish_meeting(db, item, protocol, meeting_map, secret, root):
+                # The administrator can pause the rule while the model is responding.
+                if db.execute("""SELECT 1 FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
+                                 WHERE f.id=? AND f.stamp=? AND r.enabled=0""",
+                              (item["watch_id"], item["stamp"])).fetchone():
+                    meeting_store.complete(db, item, state="queued", attempts=0)
+                    return True
                 meeting_store.complete(db, item, state="failed", source="", protocol_html=None, map_html=None,
                                        error="Запись или правило папки изменились. Новый документ будет создан после следующей обработки.")
                 return True

@@ -141,9 +141,21 @@ def _public_profile(db, row):
 
 
 def list_profiles(db):
-    return [_public_profile(db, row) for row in db.execute(
-        "SELECT id,name,config,api_key,headers FROM llm_profiles ORDER BY name_key,id"
-    )]
+    rows = db.execute("""
+        SELECT p.id,p.name,p.config,p.api_key!='',NULL,
+               e.id,p.id,p.name,e.task,e.ok,e.latency_ms,e.input_tokens,e.output_tokens,
+               e.error,datetime(e.created_at,'unixepoch')
+        FROM llm_profiles p LEFT JOIN llm_events e ON e.id=(
+            SELECT id FROM llm_events WHERE profile_id=p.id AND task='diagnostic' ORDER BY id DESC LIMIT 1
+        ) ORDER BY p.name_key,p.id
+    """)
+    results = []
+    for row in rows:
+        profile = _read_profile(row[:5])
+        profile.setdefault("header_names", [])
+        profile["last_check"] = _diagnostic(row[5:]) if row[5] is not None else None
+        results.append(profile)
+    return results
 
 
 def get_profile(db, profile_id):
@@ -218,6 +230,66 @@ def _connection(fields):
     return values, endpoint
 
 
+def _connection_secrets(cipher, fields, row, previous, values, endpoint):
+    same_connection = False
+    if row and values["api_type"] == previous["api_type"]:
+        try:
+            same_connection = endpoint == validate_endpoint(
+                previous["base_url"], previous["api_type"], allow_http=previous["allow_http"],
+            )
+        except ValueError:
+            pass
+    key = _field(fields.get("api_key", ""), "Ключ API", 4096)
+    if any(not 33 <= ord(char) <= 126 for char in key):
+        raise SettingsError("Ключ API должен содержать печатные латинские символы без пробелов.")
+    encrypted_key = (
+        cipher.encrypt(key.encode()).decode() if key else
+        row[3] if same_connection and not _flag(fields.get("clear_key")) else ""
+    )
+    if "headers" not in fields:
+        encrypted_headers = row[4] if same_connection else ""
+        header_names = previous.get("header_names", []) if same_connection else []
+    else:
+        submitted = fields["headers"]
+        if not isinstance(submitted, dict) or len(submitted) > 20:
+            raise SettingsError("Можно задать до 20 дополнительных заголовков.")
+        saved = json.loads(_decrypt(cipher, row[4]) or "{}") if same_connection and row[4] else {}
+        folded = {name.casefold(): value for name, value in saved.items()}
+        headers = {}
+        for name, value in submitted.items():
+            if not isinstance(name, str) or len(name) > 100 or not isinstance(value, str):
+                raise SettingsError("Проверьте имя и значение дополнительного заголовка.")
+            value = value if value.strip() else folded.get(name.casefold(), "")
+            if value:
+                headers[name] = value
+            elif not any(old.casefold() == name.casefold() for old in previous.get("header_names", [])):
+                raise SettingsError("Введите значение нового заголовка.")
+        try:
+            headers = validate_headers(headers)
+        except ValueError as exc:
+            raise SettingsError(str(exc)) from None
+        encrypted_headers = cipher.encrypt(_json(headers).encode()).decode() if headers else ""
+        header_names = list(headers)
+    return encrypted_key, encrypted_headers, header_names
+
+
+def discovery_profile(db, secret, fields, profile_id):
+    """Reuse stored credentials only for the same validated endpoint as a normal save."""
+    row = _raw_profile(db, profile_id) if profile_id is not None else None
+    if profile_id is not None and row is None:
+        raise SettingsError("Подключение не найдено.")
+    previous = _read_profile(row) if row else PROFILE_DEFAULTS
+    values = {key: fields[key] for key in ("api_type", "base_url", "allow_http", "use_ca")}
+    values["base_url"] = _field(values["base_url"], "Адрес API", 512).rstrip("/")
+    endpoint = validate_endpoint(values["base_url"], values["api_type"], allow_http=values["allow_http"])
+    cipher = credential_cipher(secret)
+    key, headers, _ = _connection_secrets(cipher, fields, row, previous, values, endpoint)
+    return values | {
+        "api_key": _decrypt(cipher, key), "headers": json.loads(_decrypt(cipher, headers) or "{}"),
+        "ca_pem": settings(db)["ca_pem"] if values["use_ca"] else "",
+    }
+
+
 def save_profile(db, secret, fields, profile_id=None):
     cipher = credential_cipher(secret)
     with db:
@@ -227,45 +299,9 @@ def save_profile(db, secret, fields, profile_id=None):
             raise SettingsError("Подключение не найдено.")
         previous = _read_profile(row) if row else PROFILE_DEFAULTS
         values, endpoint = _connection(previous | dict(fields))
-        same_connection = False
-        if row and values["api_type"] == previous["api_type"]:
-            try:
-                same_connection = endpoint == validate_endpoint(
-                    previous["base_url"], previous["api_type"], allow_http=previous["allow_http"],
-                )
-            except ValueError:
-                pass
-        key = _field(fields.get("api_key", ""), "Ключ API", 4096)
-        if any(not 33 <= ord(char) <= 126 for char in key):
-            raise SettingsError("Ключ API должен содержать печатные латинские символы без пробелов.")
-        encrypted_key = (
-            cipher.encrypt(key.encode()).decode() if key else
-            row[3] if same_connection and not _flag(fields.get("clear_key")) else ""
+        encrypted_key, encrypted_headers, header_names = _connection_secrets(
+            cipher, fields, row, previous, values, endpoint,
         )
-        if "headers" not in fields:
-            encrypted_headers = row[4] if same_connection else ""
-            header_names = previous.get("header_names", []) if same_connection else []
-        else:
-            submitted = fields["headers"]
-            if not isinstance(submitted, dict) or len(submitted) > 20:
-                raise SettingsError("Можно задать до 20 дополнительных заголовков.")
-            saved = json.loads(_decrypt(cipher, row[4]) or "{}") if same_connection and row[4] else {}
-            folded = {name.casefold(): value for name, value in saved.items()}
-            headers = {}
-            for name, value in submitted.items():
-                if not isinstance(name, str) or len(name) > 100 or not isinstance(value, str):
-                    raise SettingsError("Проверьте имя и значение дополнительного заголовка.")
-                value = value if value.strip() else folded.get(name.casefold(), "")
-                if value:
-                    headers[name] = value
-                elif not any(old.casefold() == name.casefold() for old in previous.get("header_names", [])):
-                    raise SettingsError("Введите значение нового заголовка.")
-            try:
-                headers = validate_headers(headers)
-            except ValueError as exc:
-                raise SettingsError(str(exc)) from None
-            encrypted_headers = cipher.encrypt(_json(headers).encode()).decode() if headers else ""
-            header_names = list(headers)
         name = values.pop("name")
         values["header_names"] = header_names
         parameters = (name, name.casefold(), _json(values), encrypted_key, encrypted_headers)
@@ -420,9 +456,12 @@ def diagnostics(db, *, profile_id=None, limit=30, task=None):
         FROM llm_events e LEFT JOIN llm_profiles p ON p.id=e.profile_id
         WHERE (? IS NULL OR e.profile_id=?) AND (? IS NULL OR e.task=?) ORDER BY e.id DESC LIMIT ?
     """, (profile_id, profile_id, task, task, min(100, max(1, int(limit)))))
+    return [_diagnostic(row) for row in rows]
+
+
+def _diagnostic(row):
     names = ("id", "profile_id", "name", "task", "ok", "latency_ms", "input_tokens", "output_tokens", "error", "created")
-    results = [dict(zip(names, row)) for row in rows]
-    for result in results:
-        error = result["error"]
-        result["error_label"] = ERROR_LABELS.get(error, "Ошибка HTTP " + error[5:] if error.startswith("http_") else "")
-    return results
+    result = dict(zip(names, row))
+    error = result["error"]
+    result["error_label"] = ERROR_LABELS.get(error, "Ошибка HTTP " + error[5:] if error.startswith("http_") else "")
+    return result

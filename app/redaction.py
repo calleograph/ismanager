@@ -5,7 +5,6 @@ from os import SEEK_END
 import re
 import secrets
 import sqlite3
-import tempfile
 import time
 from zipfile import is_zipfile
 
@@ -108,12 +107,12 @@ def index():
                 )
             policy = policy_for(profile, glossary, groups)
             report("reading")
-            with tempfile.NamedTemporaryFile(prefix="ismanager-upload-", dir=redaction_batch.temp_directory()) as local:
-                while chunk := upload.stream.read(redaction_batch.CHUNK):
-                    local.write(chunk)
-                local.flush()
+            # The request already owns an anonymous file in the RAM volume.
+            with upload.stream as source_file:
+                descriptor = source_file.fileno()
+                source_file.seek(0)
                 source, note, table_secrets = extract_isolated(
-                    local.name, ext, with_counts=True, timeout=63, inline=True, scratch_dir=redaction_batch.temp_directory(),
+                    descriptor, ext, with_counts=True, timeout=63, inline=True, scratch_dir=redaction_batch.temp_directory(),
                     check_active=reading_activity if identity else None,
                 )
             report("checking")

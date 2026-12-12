@@ -136,19 +136,27 @@ def track_watch_file(db, watch_id, stamp, output_name, kind, filename, sha):
 
 
 def request(db, transcript_id, *, regenerate=False):
-    row = db.execute("SELECT original,body FROM transcripts WHERE id=? AND status='done'", (transcript_id,)).fetchone()
-    if row and (source := row["body"] or row["original"]):
-        enqueue(db, transcript_id=transcript_id, transcript=source)
-        db.execute("""
-            UPDATE meeting_outputs SET state='queued',due=unixepoch(),attempts=0,error='',
-                source=CASE WHEN state='failed' THEN COALESCE(NULLIF(source,''),?) ELSE ? END
-            WHERE transcript_id=? AND (state='failed' OR (? AND state='done' AND analysis_revision<?))
-            """, (source, source, transcript_id, regenerate, ANALYSIS_REVISION))
+    # Snapshot text and revision together. An empty stamp denotes the initial timed ASR text.
+    db.execute("""
+        INSERT INTO meeting_outputs(transcript_id,stamp,source,map_enabled,due)
+        SELECT id,coalesce(nullif(revision,0),''),coalesce(nullif(body,''),original),
+               (SELECT map_enabled FROM meeting_settings WHERE id=1),unixepoch()
+        FROM transcripts WHERE id=? AND status='done' AND (body!='' OR original!='')
+        ON CONFLICT(transcript_id) DO UPDATE SET
+            source=CASE WHEN state='failed' AND stamp=excluded.stamp AND source!=''
+                        THEN source ELSE excluded.source END,
+            stamp=excluded.stamp, map_enabled=excluded.map_enabled,
+            state='queued',due=excluded.due,attempts=0,error='',analysis_revision=0
+        WHERE state='failed' OR (? AND state='done' AND (analysis_revision<? OR stamp!=excluded.stamp))
+        """, (transcript_id, regenerate, ANALYSIS_REVISION))
 
 
 def find(db, transcript_id):
-    return db.execute("""SELECT state,error,map_html IS NOT NULL AS has_map,state='done' AND analysis_revision<? AS legacy
-                         FROM meeting_outputs WHERE transcript_id=?""", (ANALYSIS_REVISION, transcript_id)).fetchone()
+    return db.execute("""SELECT m.state,m.error,m.map_html IS NOT NULL AS has_map,
+                                m.state='done' AND m.analysis_revision<? AS legacy,
+                                CAST(m.stamp AS INTEGER)!=t.revision AS edited
+                         FROM meeting_outputs m JOIN transcripts t ON t.id=m.transcript_id
+                         WHERE m.transcript_id=?""", (ANALYSIS_REVISION, transcript_id)).fetchone()
 
 
 def download(db, transcript_id, kind):
@@ -160,7 +168,14 @@ def download(db, transcript_id, kind):
 
 
 def claim(db):
-    queued = "SELECT id FROM meeting_outputs WHERE state='queued' AND due<=unixepoch() ORDER BY due,id LIMIT 1"
+    queued = """
+        SELECT m.id FROM meeting_outputs m WHERE m.state='queued' AND m.due<=unixepoch()
+        AND (m.transcript_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
+            WHERE f.id=m.watch_id AND f.stamp=m.stamp AND f.result_stamp=m.stamp
+                AND f.state='done' AND r.enabled=1 AND r.kind='transcription'
+        )) ORDER BY m.due,m.id LIMIT 1
+    """
     if not db.execute(queued).fetchone():
         return None
     return db.execute(f"""UPDATE meeting_outputs SET state='running',attempts=attempts+1,error=''

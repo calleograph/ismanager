@@ -70,7 +70,7 @@ def check_file_drop(browser, origin):
         assert selected.evaluate("input => input.files.length") == 0
         text.dispose()
 
-        documents = drag([("first.txt", "text/plain"), ("second.txt", "text/plain")])
+        documents = drag([("first.txt", "text/plain"), ("extra.txt", "text/plain"), ("second.txt", "text/plain")])
         assert not dispatch("dragenter", documents)
         expect(overlay).to_contain_text("выбрать файлы")
         assert dispatch("dragleave", documents)
@@ -78,6 +78,9 @@ def check_file_drop(browser, origin):
         assert not dispatch("dragover", documents)
         assert not dispatch("drop", documents)
         expect(overlay).to_be_hidden()
+        expect(page.locator(".file-selection")).to_contain_text("Файлов — 3")
+        page.get_by_role("button", name="Убрать extra.txt").click()
+        expect(page.get_by_role("button", name="Убрать second.txt")).to_be_focused()
         assert selected.evaluate("input => [...input.files].map(file => file.name)") == ["first.txt", "second.txt"]
         assert page.url == origin + "/redaction/"
         documents.dispose()
@@ -98,6 +101,13 @@ def check_file_drop(browser, origin):
         expect(overlay).to_contain_text("выбрать запись")
         assert not dispatch("drop", recording)
         assert selected.evaluate("input => input.files[0].name") == "record.wav"
+        recording.dispose()
+        page.get_by_role("button", name="Снять выбор").click()
+        expect(selected).to_be_focused()
+        expect(page.locator(".file-selection")).to_be_hidden()
+        assert selected.evaluate("input => input.files.length") == 0
+        recording = drag([("record.wav", "audio/wav")])
+        assert not dispatch("drop", recording)
         recording.dispose()
 
         busy = drag([("after.wav", "audio/wav")])
@@ -320,7 +330,15 @@ def check_results(app, page, origin):
     prompt.value.dismiss()
     expect(field).to_have_value("Учебная правка")
     assert not navigations
+    with page.context.new_page() as history:
+        history.goto(origin + "/transcription/")
+        expect(history.get_by_role("link", name="Скачать протокол · Учебная запись")).to_be_visible()
     page.get_by_role("button", name="Сохранить правки").click()
+    expect(page.locator("[data-meeting-edited]")).to_be_visible()
+    page.get_by_role("button", name="Сформировать по правкам").click()
+    expect(page.locator("[data-meeting-stage]")).to_have_text("Протокол в очереди")
+    with app.app_context():
+        assert get_db().execute("SELECT source FROM meeting_outputs WHERE transcript_id='example'").fetchone()[0] == "Учебная правка"
 
     page.goto(origin + "/redaction/")
     page.locator('#redaction-form input[type=file]').set_input_files([

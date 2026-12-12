@@ -12,6 +12,20 @@ def _lines(*texts):
     return [SimpleNamespace(position=position, text=text) for position, text in enumerate(texts)]
 
 
+def test_long_utterance_keeps_the_source_and_only_measures_bounded_tails(monkeypatch):
+    source = ("Проверим график работ " * 12000).strip()
+    dump = meeting_analysis._dump
+
+    def bounded_dump(row):
+        assert len(row["text"]) <= 800
+        return dump(row)
+
+    monkeypatch.setattr(meeting_analysis, "_dump", bounded_dump)
+    parts = list(meeting_analysis._split_rows([{"id": 8, "text": source}], 800))
+    assert all(part["id"] == 8 and len(dump(part)) <= 800 for part in parts)
+    assert " ".join(part["text"] for part in parts) == source
+
+
 def _run(lines, request, *, profile=None, **options):
     return meeting_analysis.analyze(
         lines, profile or {"id": 1}, request, deadline=time.monotonic() + 10, **options,

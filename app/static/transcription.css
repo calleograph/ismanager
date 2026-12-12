@@ -1,3 +1,23 @@
+.asr-workspace {
+  display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  gap: var(--space-4); align-items: start;
+}
+.asr-workspace .panel { margin: 0; min-width: 0 }
+.asr-workspace #history { min-height: 100% }
+.asr-workspace form[role=search] { justify-content: flex-start; align-items: end; margin-bottom: 12px }
+.asr-workspace form[role=search] label { margin: 0; flex: 1 1 12rem }
+.asr-upload .muted, .asr-empty { font-size: .91rem; color: var(--muted) }
+.asr-upload #media-help { margin-bottom: 18px }
+.asr-availability { display: flex; gap: 8px; margin: 16px 0 0; border-top: 1px solid var(--line); padding-top: 14px }
+.asr-availability .icon { width: 17px; height: 17px; margin-top: 2px }
+.asr-empty { display: grid; justify-items: center; text-align: center; padding: clamp(24px, 5vw, 72px) 8px }
+.asr-empty .icon { width: 32px; height: 32px; stroke-width: 1.5 }
+.asr-empty p { margin: 10px 0 0 }
+@media (max-width: 850px) {
+  .asr-workspace { grid-template-columns: minmax(0, 1fr) }
+  .asr-empty { display: flex; text-align: left; gap: 12px; padding: 4px 0 }
+  .asr-empty p { margin: 0 }
+}
 .asr-console {
   margin: 1rem 0;
   padding: 1rem;
@@ -33,5 +53,10 @@
 .asr-jobs li:last-child { border: 0; }
 .asr-jobs li small { display: block; }
 .asr-jobs a.btn { flex: none; }
+.asr-exports { display: flex; flex-wrap: wrap; flex-shrink: 0; justify-content: end; gap: 5px }
+.asr-exports .btn { padding: 7px 10px; font-size: .86rem }
+@media (max-width: 500px), (min-width: 851px) and (max-width: 1100px) {
+  .asr-jobs li { align-items: start; flex-direction: column }
+}
 
 .asr-announcement{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}

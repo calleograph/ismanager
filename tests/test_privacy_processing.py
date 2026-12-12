@@ -21,6 +21,15 @@ def test_ticket_fields_repeats_and_structured_values():
     assert mask_explicit_fields(masked) == (masked, 0)
 
 
+def test_compact_fields_keep_offsets_across_quotes_numbers_and_newlines():
+    line = '{"token":"small example","pin":1023,"status":"ok"}'
+    clean = '{"token":"' + MASK + '","pin":' + MASK + ',"status":"ok"}'
+    text = ",".join([line] * 1000) + "\npassword=short;mode=plain\n" + line
+    expected = ",".join([clean] * 1000) + "\npassword=" + MASK + ";mode=plain\n" + clean
+    assert mask_explicit_fields(text) == (expected, 2003)
+    assert mask_explicit_fields(expected) == (expected, 0)
+
+
 def test_sections_preserve_every_character_and_reject_unbroken_overlimit():
     for text in ('ticket a ' * 5000, 'Заявка закрыта.\n' * 5000):
         chunks = list(processing.sections(text))

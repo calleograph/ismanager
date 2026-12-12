@@ -6,7 +6,30 @@ import time
 
 import pytest
 
-from app.llm_client import LlmError, complete, validate_endpoint, validate_headers
+from app.llm_client import LlmError, complete, list_models, validate_endpoint, validate_headers
+
+
+def test_opencode_catalog_path_and_external_client_filter(monkeypatch):
+    def exchange(url, headers, body, *_):
+        assert url.geturl() == "https://opencode.ai/inference/v1/models"
+        assert body is None and headers["Authorization"] == "Bearer fake-key"
+        return 200, "application/json", b'{"data":[{"id":"chat-one"},{"id":"demo-free"},{"id":"big-pickle"}]}'
+    monkeypatch.setattr("app.llm_client._exchange", exchange)
+    assert list_models({"api_type":"openai_compatible", "base_url":"https://opencode.ai/inference/openai/v1",
+                        "api_key":"fake-key"}) == ["chat-one"]
+
+
+@pytest.mark.parametrize("status,body,reason", [
+    (403, b"", "catalog_forbidden"),
+    (404, b"", "catalog_unavailable"),
+    (200, b"not-json", "catalog_unavailable"),
+    (200, b'{"data":[{},{"id":" invalid "},{"id":"audio-only","type":"audio"}]}', "catalog_empty"),
+])
+def test_catalog_error_does_not_disclose_provider_body(monkeypatch, status, body, reason):
+    monkeypatch.setattr("app.llm_client._exchange", lambda *_: (status, "application/json", body))
+    with pytest.raises(LlmError) as error:
+        list_models({"api_type":"openai_compatible", "base_url":"https://example.org/v1"})
+    assert error.value.code == reason
 
 
 SCHEMA = {

@@ -1,5 +1,6 @@
 {% set state = meeting.state if meeting else 'missing' %}
 {% set pending = state in ('queued', 'running') %}
+{% set edited = state == 'done' and meeting.edited %}
 <section class="asr-meeting" id="asr-meeting" aria-labelledby="asr-meeting-title"
          {% if pending %}data-meeting-url="{{ url_for('.job_status', job_id=job.id) }}"{% endif %}>
   <div class="asr-heading">
@@ -8,15 +9,16 @@
   </div>
   <p class="notice error" data-meeting-error{% if state != 'failed' or not meeting.error %} hidden{% endif %}>{{ meeting.error if meeting else '' }}</p>
   <p data-meeting-connection role="status"></p>
+  <p class="notice" data-meeting-edited{% if not edited %} hidden{% endif %}>Стенограмма изменилась. Доступный протокол составлен по предыдущей редакции. Скачайте его перед пересборкой, если хотите сохранить обе версии.</p>
   <div class="asr-toolbar" data-meeting-downloads{% if state != 'done' %} hidden{% endif %}>
     <a class="btn secondary" href="{{ url_for('.export_meeting', job_id=job.id, kind='protocol') }}" download>{{ icon('download') }} Скачать протокол (HTML)</a>
     <a class="btn secondary" href="{{ url_for('.export_meeting', job_id=job.id, kind='map') }}" download data-meeting-map{% if not meeting or not meeting.has_map %} hidden{% endif %}>{{ icon('download') }} Скачать карту встречи (HTML)</a>
   </div>
   <form class="asr-toolbar" action="{{ url_for('.request_meeting', job_id=job.id) }}" method="post"
-        data-meeting-request{% if state not in ('missing', 'failed') and not (meeting and meeting.legacy) %} hidden{% endif %}>
+        data-meeting-request{% if state not in ('missing', 'failed') and not (edited or meeting.legacy) %} hidden{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    {% if meeting and meeting.legacy %}<input type="hidden" name="regenerate" value="1">{% endif %}
-    <button class="secondary" type="submit">{{ 'Пересобрать протокол' if meeting and meeting.legacy else 'Повторить формирование' if state == 'failed' else 'Сформировать протокол' }}</button>
+    <input type="hidden" name="regenerate" value="1">
+    <button class="secondary" type="submit">{{ 'Сформировать по правкам' if edited else 'Пересобрать протокол' if meeting and meeting.legacy else 'Повторить формирование' if state == 'failed' else 'Сформировать протокол' }}</button>
   </form>
   {% if pending %}<noscript><a href="{{ url_for('.detail', job_id=job.id, _anchor='asr-meeting') }}">Обновить состояние протокола</a></noscript>{% endif %}
 </section>

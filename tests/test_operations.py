@@ -1,5 +1,12 @@
 import json
+import sqlite3
+import subprocess
+import sys
+import tarfile
+from contextlib import nullcontext
 from unittest.mock import Mock
+
+import pytest
 
 from scripts import manage
 
@@ -10,14 +17,18 @@ def test_interrupted_release_restores_earlier_checkout(tmp_path, monkeypatch):
     pending = tmp_path / "pending.json"
     pending.write_text(json.dumps({"old": previous, "new": "2"*40, "starting": True, "snapshot": "before.tar"}))
     git = Mock(return_value="2"*40)
-    start, restore = Mock(), Mock()
+    start = Mock()
+    restore = Mock(return_value=nullcontext({"DATA_VOLUME": "restored"}))
+    save = Mock()
     monkeypatch.setattr(manage, "git", git)
     monkeypatch.setattr(manage, "compose", Mock())
     monkeypatch.setattr(manage, "start", start)
     monkeypatch.setattr(manage, "restore_archive", restore)
+    monkeypatch.setattr(manage, "save_config", save)
     manage.recover_version()
     git.assert_any_call("switch", "--detach", previous)
     restore.assert_called_once_with(tmp_path / "backups/before.tar")
+    save.assert_called_once_with({"DATA_VOLUME": "restored"})
     start.assert_called_once()
     assert not pending.exists()
 
@@ -35,7 +46,6 @@ def test_marker_blocks_writes_during_update(tmp_path, monkeypatch):
 
 
 def test_backup_stream_is_forwarded(tmp_path):
-    import sys
     from scripts.manage import run
     output = tmp_path / "stream"
     with output.open("wb") as fd:
@@ -43,8 +53,108 @@ def test_backup_stream_is_forwarded(tmp_path):
     assert output.read_bytes() == b"archive"
 
 
+def test_partial_stop_restarts_services_without_backing_up(monkeypatch):
+    start, backup = Mock(), Mock()
+    monkeypatch.setattr(manage, "start", start)
+    monkeypatch.setattr(manage, "backup", backup)
+    monkeypatch.setattr(manage, "compose", Mock(side_effect=OSError("stop failed")))
+    with pytest.raises(OSError, match="stop failed"):
+        manage.operate("backup")
+    backup.assert_not_called()
+    start.assert_called_once()
+
+
+def test_unwritable_progress_does_not_block_restart(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(manage, "STATE", tmp_path)
+    monkeypatch.setattr(manage, "operation", {"events": []})
+    monkeypatch.setattr(manage, "settings", lambda: {"APP_REVISION": "test"})
+    monkeypatch.setattr(manage, "revision", lambda: "test")
+    compose = Mock()
+    monkeypatch.setattr(manage, "compose", compose)
+    report = tmp_path / "control/operation.json"
+    report.mkdir(parents=True)
+    manage.start()
+    assert compose.call_args.args[0] == "up"
+    assert "Не удалось записать ход операции" in capsys.readouterr().err
+    assert list(report.parent.iterdir()) == [report]
+
+
+@pytest.mark.parametrize("damage", ["crc", "startup", None])
+def test_restore_validates_before_downtime_and_reverts_failed_start(tmp_path, monkeypatch, damage):
+    monkeypatch.setattr(manage, "STATE", tmp_path)
+    monkeypatch.setattr(manage, "ENV", tmp_path / ".env")
+    old = {"COMPOSE_PROJECT_NAME": "test", "DATA_VOLUME": "current", "SECRET_KEY": "a" * 64}
+    control = tmp_path / "control"
+    control.mkdir()
+    marker = control / "maintenance"
+    stage = tmp_path / "volume"
+    stage.mkdir()
+    source = tmp_path / "ismanager.sqlite3"
+    with sqlite3.connect(source) as db:
+        db.executescript("""
+            CREATE TABLE users(identity TEXT);
+            INSERT INTO users VALUES ('local:admin');
+            CREATE TABLE sessions(token TEXT);
+            INSERT INTO sessions VALUES ('sample');
+        """)
+
+    def write_tar(*args, stdout):
+        with tarfile.open(fileobj=stdout, mode="w:gz") as payload:
+            payload.add(source, arcname=source.name)
+        if damage == "crc":
+            stdout.seek(-8, 2)
+            with open(stdout.name, "rb") as original:
+                original.seek(-8, 2)
+                stdout.write(bytes([original.read(1)[0] ^ 1]))
+
+    monkeypatch.setattr(manage, "compose", write_tar)
+    monkeypatch.setattr(manage, "git", lambda *_: "test")
+    manage.save_config({**old, "SECRET_KEY": "b" * 64})
+    archive = manage.backup()
+    manage.save_config(old)
+
+    def docker(*args, **kwargs):
+        if args[:2] == ("docker", "run"):
+            assert not marker.exists() and manage.settings() == old
+            subprocess.run([sys.executable, *args[-3:]], cwd=stage, stdin=kwargs["stdin"],
+                           capture_output=True, check=True)
+
+    run = Mock(side_effect=docker)
+    compose, backup, start = Mock(), Mock(), Mock()
+    monkeypatch.setattr(manage, "run", run)
+    monkeypatch.setattr(manage, "image", lambda _: "test-web")
+    monkeypatch.setattr(manage, "compose", compose)
+    monkeypatch.setattr(manage, "backup", backup)
+    monkeypatch.setattr(manage, "start", start)
+    monkeypatch.setattr(sys, "argv", ["manage", "restore", str(archive)])
+    if damage == "crc":
+        with pytest.raises(ValueError, match="проверить резервную копию") as error:
+            manage.main()
+        assert b"CRC check failed" in error.value.__cause__.stderr
+        compose.assert_not_called()
+        backup.assert_not_called()
+        start.assert_not_called()
+    elif damage == "startup":
+        start.side_effect = [OSError("startup failed"), None]
+        with pytest.raises(OSError, match="startup failed"):
+            manage.main()
+        assert start.call_count == 2
+    else:
+        manage.main()
+        compose.assert_called_once_with("stop")
+        backup.assert_called_once()
+        start.assert_called_once()
+        assert manage.settings()["DATA_VOLUME"].startswith("test_restore_")
+        assert manage.settings()["SECRET_KEY"] == "b" * 64
+        with sqlite3.connect(stage / source.name) as restored:
+            assert restored.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+    assert not marker.exists()
+    if damage:
+        assert manage.settings() == old
+        assert run.call_args.args[:3] == ("docker", "volume", "rm")
+
+
 def test_rollback_from_http_to_tls_only_release_keeps_running_instance(monkeypatch):
-    import pytest
     monkeypatch.setattr(manage, "git", Mock(side_effect=["", "current", "previous", ""]))
     monkeypatch.setattr(manage, "settings", lambda: {"ACCESS_MODE": "http"})
     compose = Mock()
@@ -64,7 +174,6 @@ def test_startup_reports_changed_model_download_progress(monkeypatch, capsys):
 
 
 def test_failed_staged_build_never_stops_live_release(tmp_path, monkeypatch):
-    import pytest
     monkeypatch.setattr(manage, "STATE", tmp_path)
     git = Mock(side_effect=["", "old", "new", "aabbcc", "", ""])
     monkeypatch.setattr(manage, "git", git)

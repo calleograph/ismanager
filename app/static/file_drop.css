@@ -1,3 +1,39 @@
+.file-picker label, .file-title { display: block; font-weight: 600 }
+.file-zone { display: block; position: relative; margin-top: 5px }
+.file-zone:has(.file-invitation:not([hidden])) input[type=file] {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+}
+.file-invitation {
+  min-height: 84px; border: 1px dashed var(--field-line); border-radius: 9px;
+  display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; justify-content: center;
+  align-content: center; padding: 12px; color: var(--accent);
+  background: color-mix(in srgb, var(--tint) 44%, var(--surface));
+  transition: border-color var(--motion), background-color var(--motion);
+}
+.file-invitation .icon { transform: rotate(180deg); transition: transform var(--motion) }
+.file-invitation span:last-child { color: var(--muted); font-size: .9rem; font-weight: 400 }
+.file-zone input:focus-visible + .file-invitation { outline: 3px solid var(--accent); outline-offset: 3px }
+.file-zone input[aria-invalid=true] + .file-invitation { border-color: var(--error); background: var(--error-bg) }
+.file-zone input:disabled + .file-invitation { opacity: .7 }
+.file-picker:has(input:disabled) .file-selection button { visibility: hidden }
+.file-selection { margin-block: 8px; font-size: .91rem; font-variant-numeric: tabular-nums }
+.file-selection>div, .file-selection li { display: flex; align-items: center; gap: 8px }
+.file-selection>div { color: var(--muted); justify-content: space-between; flex-wrap: wrap }
+.file-selection button { padding: 4px 8px; font-size: .86rem; color: var(--accent); border: 0; min-height: 32px }
+.file-selection ul { list-style: none; padding: 0; margin: 0; max-height: 10.5rem; overflow: auto }
+.file-selection li { border-top: 1px solid var(--line); padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 39px }
+.file-selection li span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.file-selection li button { font: 20px/1 Inter,sans-serif; min-width: 32px; color: var(--muted) }
+.file-selection li button:focus-visible { outline-offset: -3px }
+@media (hover:hover) {
+  .file-zone input:not(:disabled):hover + .file-invitation { background: var(--tint); border-color: var(--accent) }
+  .file-zone input:not(:disabled):hover + .file-invitation .icon { transform: translateY(-2px) rotate(180deg) }
+  .file-selection button:hover { background: var(--soft); color: var(--text) }
+}
+@media(max-width:480px) {
+  .file-invitation { min-height: 72px }
+  .file-invitation span:last-child { flex-basis: 100%; text-align: center }
+}
 .file-drop-overlay {
   position: fixed;
   inset: 0;

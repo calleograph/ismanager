@@ -139,6 +139,34 @@ class FolderWatchTests(unittest.TestCase):
             self.db.execute("UPDATE watch_rules SET enabled=0")
         self.assertFalse(watch.publish_meeting(self.db, job, "<title>Новый протокол</title>", None, "", self.root))
 
+    def test_paused_rule_waits_before_analysis_and_resumes_saved_html_without_a_second_request(self):
+        self.recording.write_text("Обсудили обновление.")
+        self.scan()
+        self.scan()
+        self.drain()
+        protocol = self.output / "Запись.Протокол.html"
+
+        def enable(value):
+            with self.db:
+                self.db.execute("UPDATE watch_rules SET enabled=?", (value,))
+
+        def pause_during_request(*args):
+            enable(False)
+            return "Готовый протокол", None
+
+        with patch.object(meeting_worker, "meeting_documents", side_effect=pause_during_request) as model:
+            enable(False)
+            self.assertFalse(meeting_worker.work(self.db, "", self.root))
+            model.assert_not_called()
+            enable(True)
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+            self.assertFalse(protocol.exists())
+            self.assertFalse(meeting_worker.work(self.db, "", self.root))
+            enable(True)
+            self.assertTrue(meeting_worker.work(self.db, "", self.root))
+            model.assert_called_once()
+        self.assertEqual(protocol.read_text(), "Готовый протокол")
+
     def test_protocol_retries_after_missing_model_and_restores_html_without_recognition(self):
         self.remove_option(True)
         with self.db:

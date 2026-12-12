@@ -157,7 +157,20 @@ def expire(db, directory):
         with db:
             db.execute("DELETE FROM redaction_inline_progress WHERE activity<=unixepoch()-180")
     existing = {str(row[0]) for row in db.execute("SELECT id FROM redaction_batches")}
+    # Inline parsers run for at most 63 seconds. A killed web process cannot remove
+    # its staging directory or the named upload created by older releases.
+    stale_before = time.time() - 180
     for path in directory.iterdir():
+        if re.fullmatch(r"ismanager-(upload|extract)-[a-z0-9_]{8}", path.name):
+            try:
+                if path.lstat().st_mtime < stale_before:
+                    if path.name.startswith("ismanager-extract-"):
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
+            continue
         if re.fullmatch(r"[1-9][0-9]{0,14}", path.name) and path.name not in existing:
             # Recheck after any concurrent reservation has committed its new directory.
             with db:

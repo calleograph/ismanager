@@ -217,3 +217,17 @@ def test_login_ignores_external_targets_and_api_calls(tmp_path):
         "username":"admin", "password":pwd, "next":"//outside.example", "csrf_token":token(client.get("/login")),
     })
     assert response.location == "/"
+
+
+def test_llm_bookmark_keeps_only_an_allowed_tab(tmp_path):
+    app = create_app(dict(TESTING=True, DATA_DIR=tmp_path, SECRET_KEY=secrets.token_hex(32)))
+    _, password = first_login(app)
+    for path in ("/admin/llm/?tab=connections", "/admin/llm/connections/new/", "/admin/llm/connections/42/"):
+        client = app.test_client()
+        assert client.get(path).location == "/login"
+        response = client.post("/login", data=dict(username="admin", password=password, csrf_token=token(client.get("/login"))))
+        assert response.location == path
+    client = app.test_client()
+    client.get("/admin/llm/?tab=private-filter&next=unknown")
+    with client.session_transaction() as state:
+        assert tuple(state["admin_return"]) == ("admin.llm_index", None, None)

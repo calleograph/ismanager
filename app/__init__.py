@@ -26,6 +26,7 @@ def create_app(config=None):
     from pathlib import Path
 
     from flask import Flask, Request, abort, g, redirect, render_template, request, session, url_for
+    from flask.sessions import SecureCookieSessionInterface
     from werkzeug.exceptions import ClientDisconnected, HTTPException
 
     from . import admin, auth, db, llm_catalog, network, passwords, redaction, redaction_batch, redaction_legacy, threats, transcription
@@ -58,10 +59,14 @@ def create_app(config=None):
     secure = app.config["PUBLIC_URL"].startswith("https://")
     if not config or "SESSION_COOKIE_SECURE" not in config:
         app.config["SESSION_COOKIE_SECURE"] = secure
+    class WorkspaceSessions(SecureCookieSessionInterface):
+        def should_set_cookie(self, app, session):
+            # A late response for a static asset must not restore a previous login cookie.
+            return request.endpoint != "static" and super().should_set_cookie(app, session)
+
+    app.session_interface = WorkspaceSessions()
     if not secure:
-        from flask.sessions import SecureCookieSessionInterface
         app.config["SESSION_COOKIE_NAME"] = "ismanager_http_session"
-        app.session_interface = SecureCookieSessionInterface()
         app.session_interface.salt = "ismanager-http-session"
     if mode == "proxy":
         network.install_proxy(app)
@@ -102,6 +107,11 @@ def create_app(config=None):
 
     app.jinja_env.globals["csrf_token"] = csrf_token
 
+    @app.url_defaults
+    def version_assets(endpoint, values):
+        if endpoint == "static":
+            values.setdefault("v", app.config["VERSION"])
+
     redaction_uploads = {"redaction.index", "redaction.create_batch", "redaction.upload_file"}
 
     @app.before_request
@@ -118,7 +128,7 @@ def create_app(config=None):
         if "sid" in session:
             g.user = db.get_db().execute(
                 "SELECT users.* FROM users JOIN sessions ON users.id=sessions.user_id "
-                "WHERE token=? AND expires>?", (auth.digest(session["sid"]), int(time.time())),
+                "WHERE token=? AND expires>? AND disabled=0", (auth.digest(session["sid"]), int(time.time())),
             ).fetchone()
             if g.user is None:
                 auth.clear_login()
@@ -151,8 +161,10 @@ def create_app(config=None):
 
     @app.after_request
     def headers(response):
-        if request.endpoint != "static":
+        if request.endpoint != "static" or response.status_code >= 400:
             response.headers["Cache-Control"] = "no-store"
+        elif request.args.get("v") == app.config["VERSION"]:
+            response.headers["Cache-Control"] = "public, max-age=86400"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -172,13 +184,13 @@ def create_app(config=None):
     def dashboard():
         # Bound each history before merging, even when many rows share a timestamp.
         recent = db.get_db().execute("""
-            SELECT 'transcript' AS kind, id, filename AS title, created AS stamp, NULL AS stage
-                FROM (SELECT id,filename,created FROM transcripts WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
-            UNION ALL SELECT 'threat', id, name, updated, stage
+            SELECT 'transcript' AS kind, id, filename AS title, created AS stamp, NULL AS stage, status
+                FROM (SELECT id,filename,created,status FROM transcripts WHERE owner=:owner ORDER BY created DESC,id DESC LIMIT 6)
+            UNION ALL SELECT 'threat', id, name, updated, stage, NULL
                 FROM (SELECT id,name,updated,stage FROM threat_models WHERE owner=:owner ORDER BY updated DESC,id DESC LIMIT 6)
             ORDER BY stamp DESC, kind, id DESC LIMIT 6
         """, {"owner": g.user["id"]}).fetchall()
-        return render_template("home.html", recent=recent)
+        return render_template("home.html", recent=recent, recording_status=transcription.STATUS)
 
     @app.errorhandler(HTTPException)
     def error(exc):

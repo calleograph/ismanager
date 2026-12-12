@@ -2,7 +2,8 @@
 {% block title %}Обезличивание{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='file_drop.css') }}">{% endblock %}
 {% block content %}
-<header class="pageheading redact-heading"><h1>Обезличивание</h1></header>
+{% from "file_picker.html" import file_picker with context %}
+<h1>Обезличивание</h1>
 {% if record %}
 <section class="panel redact-result">
   <h2>Обезличенный результат</h2>
@@ -25,12 +26,15 @@
 <form data-warn-unsaved method="post" enctype="multipart/form-data" class="panel redact-workspace" id="redaction-form" autocomplete="off" data-hints='{{ hints|tojson }}' data-text-limit="{{ text_limit }}" action="{{ url_for('.index') }}" data-batch-create="{{ url_for('.create_batch') }}" data-formats="{{ formats|join(',') }}" data-limit="{{ file_limit }}">
   <input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <div class="redact-inputs"><div>
-  <label>Исходный текст<textarea name="text" aria-describedby="redaction-error"{% if error_field=="text" %} aria-invalid="true" autofocus{% endif %} rows="4" placeholder="Вставьте текст для обработки"></textarea></label>
-  </div><div>
-  <label>Файлы для обезличивания<input type="file" name="file" multiple aria-describedby="redaction-file-hint redaction-error"{% if error_field=="file" %} aria-invalid="true" autofocus{% endif %} accept=".{{ formats|join(',.') }}" data-file-drop data-file-drop-hint="redaction-drop-hint" data-file-drop-error="redaction-error"></label>
-  <p class="muted" id="redaction-file-hint"><span id="redaction-drop-hint" hidden>Файлы можно перетащить в окно. </span>До {{ file_limit//1048576 }} МиБ на файл. Большие файлы обрабатываются в фоне. Оставьте вкладку открытой до скачивания.</p>
+  <div class="redact-text-label"><label for="redaction-source">Исходный текст</label>
+    <span class="muted" id="redaction-length" hidden></span></div>
+  <textarea id="redaction-source" name="text" aria-describedby="redaction-error"{% if error_field=="text" %} aria-invalid="true" autofocus{% endif %} rows="5" placeholder="Вставьте текст для обработки"></textarea>
+  </div><span class="redact-or">или</span><div>
+  {% call file_picker('Файлы для обезличивания', true) %}<input type="file" name="file" multiple aria-describedby="redaction-file-hint redaction-error"{% if error_field=="file" %} aria-invalid="true" autofocus{% endif %} accept=".{{ formats|join(',.') }}" data-file-drop data-file-drop-error="redaction-error">{% endcall %}
+  <p class="muted" id="redaction-file-hint">До {{ file_limit//1048576 }} МиБ на файл. Держите вкладку открытой до скачивания результата.</p>
   <details><summary>Поддерживаемые форматы</summary><p>{{ formats|join(', ')|upper }}. Для сканов используется распознавание текста (OCR).</p></details>
   </div></div>
+  <p class="muted" data-batch-policy hidden>Для пакета применяется полный профиль со всеми категориями данных.</p>
   <details class="redact-settings"{% if error_field in ('groups','profile','glossary') %} open{% endif %}><summary>Настройки обработки</summary>
     <label>Профиль<select name="profile"{% if error_field=="profile" %} aria-describedby="redaction-error" aria-invalid="true" autofocus{% endif %}>{% for value,title in profiles.items() %}<option value="{{ value }}"{% if error and request.form.get('profile')==value %} selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
     <fieldset><legend>Категории данных</legend><input type="hidden" name="groups_shown" value="1">

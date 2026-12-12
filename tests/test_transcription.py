@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from flask import Flask, g
 from jinja2 import DictLoader
 
-from app import asr_store, folder_watch, transcription, worker
+from app import asr_store, folder_watch, meeting_worker, transcription, worker
 from app.db import close_db, get_db
 
 
@@ -126,6 +126,45 @@ class RecordingTests(unittest.TestCase):
             self.assertIn(label, response.text)
         self.assertEqual(self.client.post(page + "/delete").status_code, 302)
         self.assertIsNone(self.db.execute("SELECT 1 FROM meeting_outputs WHERE transcript_id=?", (job_id,)).fetchone())
+
+    def test_protocol_rebuild_uses_the_saved_revision_even_after_concurrent_edits_and_retries(self):
+        page = self.upload()
+        with patch.object(worker, "transcribe", return_value="Начальная версия."):
+            self.assertTrue(worker.work(self.db, self.folder, None))
+        self.db.row_factory = sqlite3.Row
+        protocol = page + "/meeting/protocol.html"
+
+        def save(revision, text):
+            response = self.client.post(page + "/save", data={"revision": revision, "body": text})
+            self.assertEqual(response.status_code, 302)
+
+        def first_response(db, item, secret):
+            save(0, "Исправлено во время анализа.")
+            self.client.post(page + "/meeting", data={"regenerate": "1"})
+            return "Первый протокол", None
+
+        with patch.object(meeting_worker, "meeting_documents", side_effect=first_response):
+            self.assertTrue(meeting_worker.work(self.db, ""))
+        self.assertTrue(self.client.get(page + "/status").json["meeting"]["edited"])
+        self.assertEqual(self.client.get(protocol).text, "Первый протокол")
+        self.client.post(page + "/meeting")
+        self.assertFalse(meeting_worker.work(self.db, ""))
+        self.client.post(page + "/meeting", data={"regenerate": "1"})
+        self.client.post(page + "/meeting", data={"regenerate": "1"})
+        with patch.object(meeting_worker, "meeting_documents",
+                          side_effect=meeting_worker.MeetingProtocolError("Недоступно")) as model:
+            self.assertTrue(meeting_worker.work(self.db, ""))
+            self.assertEqual(model.call_args.args[1]["source"], "Исправлено во время анализа.")
+            self.assertFalse(meeting_worker.work(self.db, ""))
+        save(1, "Новая правка.")
+        self.client.post(page + "/meeting")
+        with patch.object(meeting_worker, "meeting_documents", return_value=("Обновлённый протокол", None)) as model:
+            self.assertTrue(meeting_worker.work(self.db, ""))
+            self.assertEqual(model.call_args.args[1]["source"], "Новая правка.")
+        self.assertFalse(self.client.get(page + "/status").json["meeting"]["edited"])
+        self.assertEqual(self.client.get(protocol).text, "Обновлённый протокол")
+        self.client.post(page + "/meeting", data={"regenerate": "1"})
+        self.assertFalse(meeting_worker.work(self.db, ""))
 
     def test_missing_empty_and_oversize_upload_errors(self):
         missing = self.client.post("/transcription/", data={})

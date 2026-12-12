@@ -8,7 +8,7 @@
 <div class="workspace-tools">
   <a class="record-tool" href="{{ url_for('transcription.index') }}">
     <h2>Транскрибация</h2>
-    <p>Русская речь из аудио и видео в текст</p>
+    <p>Стенограмма и протокол по аудио или видео</p>
     <span class="record-action">Открыть записи {{ icon('chevron-right') }}</span>
   </a>
   <div class="document-tools">
@@ -31,6 +31,7 @@
       {% if row.kind=='transcript' %}{% set href=url_for('transcription.detail',job_id=row.id) %}{% set symbol='play' %}
       {% else %}{% set href=url_for('threats.edit',model_id=row.id,step=row.stage) %}{% set symbol='network' %}{% endif %}
       <li><a href="{{ href }}">{{ icon(symbol) }}<strong>{{ row.title }}</strong>
+        <small>{{ recording_status[row.status] if row.kind=='transcript' else 'Шаг ' ~ row.stage ~ ' из 11' }}</small>
         <time datetime="{{ row.stamp|replace(' ','T') }}Z">{{ row.stamp }} UTC</time>{{ icon('chevron-right') }}</a></li>
     {% endfor %}
     </ul>

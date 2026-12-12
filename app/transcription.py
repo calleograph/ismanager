@@ -80,10 +80,12 @@ def _upload_response(job_id):
 def upload_page(error=None, status=200):
     if error and request.accept_mimetypes.best == "application/json":
         return {"error": error}, status
-    history = history_page("""SELECT id,filename,status,created FROM transcripts
-        WHERE owner=? AND instr(casefold(filename),?)>0 ORDER BY rowid DESC LIMIT 51 OFFSET ?""")
+    history = history_page("""SELECT t.id,t.filename,t.status,t.created,m.state AS meeting_state,
+            CAST(m.stamp AS INTEGER)!=t.revision AS edited
+        FROM transcripts t LEFT JOIN meeting_outputs m ON m.transcript_id=t.id
+        WHERE t.owner=? AND instr(casefold(t.filename),?)>0 ORDER BY t.rowid DESC LIMIT 51 OFFSET ?""")
     return render_template("transcription/index.html", history=history, status=STATUS,
-                           model_status=model_status(_data()), upload_errors=UPLOAD_ERRORS,
+                           meeting_status=MEETING_STATUS, model_status=model_status(_data()), upload_errors=UPLOAD_ERRORS,
                            upload_error=error), status
 
 
@@ -151,7 +153,7 @@ def meeting_report(job_id):
     if item is None:
         return None
     return dict(state=item["state"], stage=MEETING_STATUS[item["state"]], error=item["error"],
-                has_map=bool(item["has_map"]), legacy=bool(item["legacy"]))
+                has_map=bool(item["has_map"]), legacy=bool(item["legacy"]), edited=bool(item["edited"]))
 
 
 def render_detail(job, **context):

@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from typing import TypedDict
@@ -38,7 +39,11 @@ def progress(message, *, state="running"):
     if operation:
         operation.update({"message": message, "state": state})
         operation["events"].append({"time": int(time.time()), "message": message})
-        replace(STATE / "control/operation.json", json.dumps(operation, ensure_ascii=False), 0o644)
+        try:
+            replace(STATE / "control/operation.json", json.dumps(operation, ensure_ascii=False), 0o644)
+        except OSError as error:
+            # A full log partition must not prevent service restart or rollback.
+            print(f"Не удалось записать ход операции: {error}", file=sys.stderr)
 
 
 def run(*args, capture=False, **kwargs):
@@ -53,10 +58,15 @@ def settings():
 
 
 def replace(path, content, mode=0o600):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fd:
-        fd.write(content.encode())
-        os.fchmod(fd.fileno(), mode)
-    os.replace(fd.name, path)
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(content.encode())
+            os.fchmod(temp.fileno(), mode)
+        os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
 
 
 def save_config(cfg):
@@ -149,7 +159,9 @@ def backup():
     return target
 
 
+@contextmanager
 def restore_archive(archive):
+    """Stage an archive in a fresh volume while the current installation stays online."""
     cfg = settings()
     with tarfile.open(archive, "r:") as full:
         info = full.getmember("manifest.json")
@@ -159,21 +171,27 @@ def restore_archive(archive):
         if manifest is None:
             raise ValueError("В архиве отсутствует манифест.")
         meta = json.load(manifest)
-        if meta.get("format") != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", meta.get("key", "")):
+        if (not isinstance(meta, dict) or meta.get("format") != 1 or not isinstance(meta.get("key"), str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", meta["key"])):
             raise ValueError("Неизвестный формат копии.")
         volume = cfg["COMPOSE_PROJECT_NAME"] + "_restore_" + secrets.token_hex(6)
         run("docker", "volume", "create", "--label", "com.docker.compose.project=" + cfg["COMPOSE_PROJECT_NAME"],
             "--label", "com.docker.compose.volume=data", volume, capture=True)
         # Extract only data files in a fresh container volume. The old volume stays intact.
-        extractor = """import os,tarfile,sys,sqlite3
-os.chdir('/data')
-with tarfile.open(fileobj=sys.stdin.buffer,mode='r|gz') as archive:
-    for member in archive:
-        if not (member.isfile() or member.isdir()): raise ValueError('unexpected archive member')
-        archive.extract(member,filter='data')
+        extractor = """import gzip,tarfile,sys,sqlite3
+with gzip.GzipFile(fileobj=sys.stdin.buffer,mode='rb') as data:
+    with tarfile.open(fileobj=data,mode='r|') as archive:
+        for member in archive:
+            if not (member.isfile() or member.isdir()): raise ValueError('unexpected archive member')
+            archive.extract(member,filter='data')
+    # Tar stops at its end marker. Read through the gzip trailer to validate the CRC.
+    while data.read(1024 * 1024):
+        pass
 db=sqlite3.connect('file:ismanager.sqlite3?mode=rw',uri=True)
-assert db.execute('PRAGMA integrity_check').fetchone()==('ok',)
-assert db.execute("SELECT count(*) FROM users WHERE identity='local:admin'").fetchone()[0]==1
+if db.execute('PRAGMA integrity_check').fetchone()!=('ok',):
+    raise ValueError('SQLite integrity check failed')
+if db.execute("SELECT count(*) FROM users WHERE identity='local:admin'").fetchone()[0]!=1:
+    raise ValueError('missing local admin')
 with db: db.execute("DELETE FROM sessions")
 """
         # Docker initializes a new volume from the image's /data ownership.
@@ -187,14 +205,16 @@ with db: db.execute("DELETE FROM sessions")
                     raise ValueError("Не удалось прочитать данные из копии.")
                 shutil.copyfileobj(source, data)
                 data.seek(0)
-                run("docker", "run", "-i", "--rm", "--network", "none", "-v", f"{volume}:/data",
-                    "--entrypoint", "python", image("web"), "-c", extractor, stdin=data)
-            save_config({**cfg, "SECRET_KEY": meta["key"], "DATA_VOLUME": volume})
-        except BaseException:
+                try:
+                    run("docker", "run", "-i", "--rm", "--network", "none", "-v", f"{volume}:/data", "-w", "/data",
+                        "--entrypoint", "python", image("web"), "-I", "-c", extractor, stdin=data)
+                except subprocess.CalledProcessError as err:
+                    raise ValueError("Не удалось распаковать и проверить резервную копию. "
+                                     "Проверьте журнал Docker и целостность архива.") from err
+            yield {**cfg, "SECRET_KEY": meta["key"], "DATA_VOLUME": volume}
+        finally:
             if settings().get("DATA_VOLUME") != volume:
                 run("docker", "volume", "rm", volume, capture=True)
-            raise
-    return cfg
 
 
 def latest():
@@ -218,7 +238,8 @@ def recover_version():
     if git("rev-parse", "HEAD") != old:
         git("switch", "--detach", old)
     if journal.get("starting"):
-        restore_archive(STATE / "backups" / journal["snapshot"])
+        with restore_archive(STATE / "backups" / journal["snapshot"]) as restored:
+            save_config(restored)
     start()
     pending.unlink()
 
@@ -290,8 +311,8 @@ def operate(action, archive=None):
             raise ValueError("Предыдущая установленная версия отсутствует.")
         return change_version((STATE / "previous").read_text().strip(), rollback=True)
     if action == "backup":
-        compose("stop")
         try:
+            compose("stop")
             path = backup()
         finally:
             start()
@@ -300,15 +321,18 @@ def operate(action, archive=None):
         if not archive:
             raise ValueError("Укажите путь к архиву.")
         old_cfg = settings()
-        compose("stop")
-        try:
-            backup()
-            restore_archive(archive)
-            start()
-        except BaseException:
-            save_config(old_cfg)
-            start()
-            raise
+        with restore_archive(archive) as restored:
+            replace(STATE / "control/maintenance", "maintenance", 0o644)
+            try:
+                compose("stop")
+                backup()
+                save_config(restored)
+                start()
+            except BaseException:
+                if settings() != old_cfg:
+                    save_config(old_cfg)
+                start()
+                raise
         return "Данные восстановлены. Прежний том сохранён: " + old_cfg["DATA_VOLUME"]
     if action == "start":
         start()
@@ -338,7 +362,7 @@ def main():
         if args.command in {"check", "update", "rollback", "backup"}:
             operation.update({"id": secrets.token_hex(8), "action": args.command, "events": []})
             progress("Команда принята")
-        if changing and args.command not in {"update", "rollback"}:
+        if changing and args.command not in {"update", "rollback", "restore"}:
             replace(marker, "maintenance", 0o644)
         try:
             result = operate(args.command, args.archive)

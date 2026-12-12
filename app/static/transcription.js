@@ -227,7 +227,8 @@ function prepareEditor() {
   function markChanges() {
     const changed = field.value !== field.defaultValue;
     editor.querySelector("button[type=submit]").disabled = !changed;
-    pending.textContent = changed ? "Сохраните правки, чтобы они попали в TXT." : "";
+    document.querySelector("[data-meeting-request] button").disabled = changed;
+    pending.textContent = changed ? "Сохраните правки, чтобы использовать их в TXT и протоколе." : "";
   }
   field.addEventListener("input", markChanges);
   markChanges();
@@ -260,6 +261,9 @@ function prepareMeeting() {
         if (meeting.state === "done") {
           downloads.hidden = false;
           downloads.querySelector("[data-meeting-map]").hidden = !meeting.has_map;
+          section.querySelector("[data-meeting-edited]").hidden = !meeting.edited;
+          requestForm.hidden = !(meeting.edited || meeting.legacy);
+          requestForm.querySelector("button").textContent = meeting.edited ? "Сформировать по правкам" : "Пересобрать протокол";
           return;
         }
         if (meeting.state === "failed") {

@@ -113,8 +113,11 @@ def check_llm(page, origin):
     page.get_by_role("link", name="Добавить подключение").click()
     page.get_by_label("Название", exact=True).fill("Контрольная модель")
     page.get_by_label("Адрес API (Base URL)").fill("https://synthetic.example.invalid/v1")
-    page.get_by_label("Идентификатор модели").fill("fixture-model")
     page.get_by_label("Ключ API", exact=True).fill("fixture-llm-key")
+    with patch("app.llm_admin.list_models", return_value=["fixture-model", "another-model"]):
+        page.get_by_role("button", name="Получить список").click()
+        page.get_by_label("Модели провайдера").select_option("fixture-model")
+        expect(page.get_by_label("Идентификатор модели")).to_have_value("fixture-model")
     page.get_by_text("Дополнительные заголовки запроса", exact=True).click()
     page.get_by_role("button", name="Добавить заголовок").click()
     expect(page.get_by_label("Заголовок", exact=True)).to_have_count(2)

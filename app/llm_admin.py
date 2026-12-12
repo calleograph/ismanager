@@ -5,7 +5,7 @@ from flask import abort, current_app, flash, g, jsonify, redirect, render_templa
 
 from . import llm_catalog
 from .db import audit, get_db
-from .llm_client import LlmError, complete, completion_object
+from .llm_client import LlmError, complete, completion_object, list_models
 from .meeting_protocol import REQUEST_LIMITS
 
 
@@ -143,6 +143,7 @@ def profile(profile_id=None):
         return render("connections", "admin/llm_edit.html", item={**llm_catalog.PROFILE_DEFAULTS, **saved},
                       profile_id=profile_id)
 
+    discovery = request.form.get("action") == "models"
     values = {field: request.form.get(field, "") for field in PROFILE_FIELDS}
     values.update((field, field in request.form) for field in FLAGS)
     values["clear_key"] = "clear_key" in request.form
@@ -159,10 +160,18 @@ def profile(profile_id=None):
         if name in deleted:
             continue
         if name.lower() in (key.lower() for key in headers):
+            if discovery:
+                return jsonify(error="Используйте разные названия дополнительных заголовков."), 422
             return render("connections", "admin/llm_edit.html", item=safe_form(saved, values), profile_id=profile_id,
                           error="Используйте разные названия дополнительных заголовков."), 422
         headers[name] = value
     values["headers"] = headers
+    if discovery:
+        try:
+            connection = llm_catalog.discovery_profile(db, current_app.secret_key, values, profile_id)
+            return jsonify(models=list_models(connection))
+        except (llm_catalog.SettingsError, LlmError) as exc:
+            return jsonify(error=str(exc)), 422
     try:
         with db:
             llm_catalog.save_profile(db, current_app.secret_key, values, profile_id)

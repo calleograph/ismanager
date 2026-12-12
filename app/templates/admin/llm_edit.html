@@ -27,7 +27,15 @@
         </select>
       </label>
       <label>Адрес API (Base URL) <input type="url" name="base_url" value="{{ item.base_url }}" maxlength="512" placeholder="https://api.example.org/v1"></label>
-      <label>Идентификатор модели <input name="model" value="{{ item.model }}" maxlength="256" required></label>
+      <div class="llm-model-picker">
+        <label for="model-id">Идентификатор модели</label>
+        <div>
+          <input id="model-id" name="model" value="{{ item.model }}" maxlength="256" required autocomplete="off">
+          <button type="button" class="secondary" data-models hidden>Получить список</button>
+        </div>
+        <select hidden data-model-list aria-label="Модели провайдера"></select>
+        <small role="status" data-model-status></small>
+      </div>
       <label>Ключ API
         <input type="password" name="api_key" autocomplete="new-password" maxlength="4096" placeholder="{{ 'Ключ задан · пусто — сохранить' if item.api_key_set else 'Если требуется' }}">
       </label>

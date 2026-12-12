@@ -54,6 +54,20 @@ def test_login_rate_limit(app):
     assert response.status_code == 429
 
 
+def test_versioned_assets_do_not_refresh_login_or_cache_error_pages(app):
+    client, _ = first_login(app)
+    page = client.get("/")
+    asset = re.search(r'href="(/static/main.css\?v=[^"]+)"', page.text)[1]
+    response = client.get(asset)
+    assert response.cache_control.public and response.cache_control.max_age == 86400
+    assert "Set-Cookie" not in response.headers
+    assert client.get("/static/main.css?v=old").cache_control.no_cache
+    assert client.get(asset.replace("main.css", "missing.css")).cache_control.no_store
+    with app.app_context(), get_db() as db:
+        db.execute("UPDATE users SET disabled=1 WHERE identity='local:admin'")
+    assert client.get("/admin/").location == "/login"
+
+
 def test_form_errors_for_browser_and_json(app):
     client = app.test_client()
     client.get("/passwords/")

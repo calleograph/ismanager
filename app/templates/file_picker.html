@@ -1,0 +1,18 @@
+{% macro file_picker(title, multiple=false) -%}
+<div class="file-picker">
+  <label>
+    <span class="file-title">{{ title }}</span>
+    <span class="file-zone">
+      {{ caller() }}
+      <span class="file-invitation" aria-hidden="true" hidden>
+        {{ icon('download') }}<span>{{ 'Выбрать файлы' if multiple else 'Выбрать запись' }}</span>
+        <span>или перетащить в окно</span>
+      </span>
+    </span>
+  </label>
+  <div class="file-selection" hidden>
+    <div><span role="status"></span><button type="button" class="quiet" data-clear-files>Снять выбор</button></div>
+    <ul aria-label="Выбранные файлы"></ul>
+  </div>
+</div>
+{%- endmacro %}
