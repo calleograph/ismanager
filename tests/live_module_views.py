@@ -339,6 +339,13 @@ def check_results(app, page, origin):
     expect(page.locator("[data-meeting-stage]")).to_have_text("Протокол в очереди")
     with app.app_context():
         assert get_db().execute("SELECT source FROM meeting_outputs WHERE transcript_id='example'").fetchone()[0] == "Учебная правка"
+    with app.app_context(), get_db() as db:
+        db.execute("UPDATE meeting_outputs SET state='failed',error='Модель не ответила.' WHERE transcript_id='example'")
+    expect(page.locator("[data-meeting-previous]")).to_be_visible(timeout=10000)
+    expect(page.get_by_role("link", name="Скачать протокол (HTML)")).to_be_visible()
+    expect(page.get_by_role("button", name="Повторить формирование")).to_be_visible()
+    if os.environ.get("MEETING_SHOT"):
+        page.locator("#asr-meeting").screenshot(path=os.environ["MEETING_SHOT"])
 
     page.goto(origin + "/redaction/")
     page.locator('#redaction-form input[type=file]').set_input_files([

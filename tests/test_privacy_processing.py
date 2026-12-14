@@ -203,3 +203,23 @@ def test_credential_detected_in_later_window_masks_earlier_unlabelled_copy(tmp_p
     result, _, _ = processing.redact_file(path, "txt")
     assert token not in result
     assert result.startswith("First occurrence ") and result.endswith("Final line.")
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("Новый PIN для терминала — 7730", "7730"), ("ПИН-код 0372", "0372"),
+    ("код подтверждения 552901", "552901"), ("CVV 417", "417"),
+    ("Вход: ivanov_a : Qwerty2024!", "Qwerty2024!"), ("доступ petrov / Spring#2025", "Spring#2025"),
+    ("admin:P@ssw0rd123", "P@ssw0rd123"),
+])
+def test_short_codes_and_account_pairs_without_field_names(text, secret):
+    from app.privacy.secrets import find_secrets
+    assert any(text[f.start:f.end] == secret for f in find_secrets(text))
+
+
+@pytest.mark.parametrize("text", [
+    "Доступ к сайту http://intranet.example.org:8080/app2 открыт.", "Доступ: отдел / бухгалтерия",
+    "Встреча в 14:30, вход: 3 этаж / кабинет 305.", "PIN-диод BAT54 в схеме, 12 штук.",
+])
+def test_ordinary_text_near_access_words_is_not_a_secret(text):
+    from app.privacy.secrets import find_secrets
+    assert find_secrets(text) == []

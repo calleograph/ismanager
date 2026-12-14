@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from app import create_app, llm_catalog, meeting_store, meeting_worker, worker
 from app.db import get_db
-from app.llm_client import Completion
+from app.llm_client import Completion, LlmError
 from test_platform import first_login, token
 
 
@@ -69,6 +69,14 @@ def test_uploaded_recording_enqueues_and_generates_both_html_files(tmp_path):
         meeting_map = meeting_store.download(db, "record", "map")
         assert "Карта встречи" in meeting_map
         assert db.execute("SELECT source FROM meeting_outputs").fetchone()[0] == ""
+        with db:
+            db.execute("UPDATE transcripts SET revision=revision+1 WHERE id='record'")
+            meeting_store.request(db, "record", regenerate=True)
+        with patch.object(meeting_worker, "complete", side_effect=LlmError("timeout")):
+            assert meeting_worker.work(db, app.secret_key)
+        rebuilt = meeting_store.find(db, "record")
+        assert rebuilt["state"] == "failed" and rebuilt["has_protocol"]
+        assert meeting_store.download(db, "record", "protocol") == protocol
 
 
 def test_admin_can_enable_map_from_existing_overview(tmp_path):

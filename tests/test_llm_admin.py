@@ -78,6 +78,8 @@ def test_model_list_uses_form_without_saving_or_forwarding_secrets_on_address_ch
         assert calls[0][0] == "/v1/models"
         assert calls[0][1]["Authorization"] == "Bearer test-api-key"
         with app.app_context():
+            assert get_db().execute("SELECT 1 FROM audit WHERE event='llm.models_listed'").fetchone()
+        with app.app_context():
             assert not llm_catalog.list_profiles(get_db())
         assert client.post(path, data=fields(base) | {"csrf_token": csrf}).status_code == 303
         path = "/admin/llm/connections/1/"

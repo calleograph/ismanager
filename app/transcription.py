@@ -153,7 +153,7 @@ def meeting_report(job_id):
     if item is None:
         return None
     return dict(state=item["state"], stage=MEETING_STATUS[item["state"]], error=item["error"],
-                has_map=bool(item["has_map"]), legacy=bool(item["legacy"]), edited=bool(item["edited"]))
+                has_map=bool(item["has_map"]), has_protocol=bool(item["has_protocol"]), legacy=bool(item["legacy"]), edited=bool(item["edited"]))
 
 
 def render_detail(job, **context):

@@ -64,6 +64,9 @@ EXACT: list[tuple[str, str]] = [
     ("bearer", r"(?i)\b(?:Authorization\s*:\s*)?Bearer\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})"),
     ("otpauth", r"otpauth://[^\s]*secret=(?P<v>[A-Z2-7]{16,64})"),
     ("session_cookie", r"(?i)\b(?:PHPSESSID|JSESSIONID|connect\.sid|session_?id|[a-z0-9_]+_session)\s*[=:]\s*(?P<v>[A-Za-z0-9%._-]{16,})"),
+    # «PIN 4821», «Новый PIN для терминала — 7730», «код подтверждения 552901»: короткий код без двоеточия
+    ("pin_code", r"(?i)(?<![\w-])(?:pin(?:[ -]?code)?|пин(?:[ -]?код\w*)?|cvv2?|cvc2?|код\w*\s+(?:доступа|подтверждения|из\s+(?:смс|sms))|одноразов\w+\s+код\w*|(?:sms|смс)[ -]?код\w*)"
+                 r"(?:\s+[а-яёa-z]{1,20}){0,3}\s*[:=—-]?\s*(?P<v>\d{3,8})(?![\d.,:/]?\d)"),
 ]
 
 # --- 2. контекст: ключевое слово, разделитель, значение (без пробелов; кавычки — снимаются)
@@ -168,6 +171,15 @@ PAIR = re.compile(rf"(?i)(?<![\w-])(?P<k1>{_IDENT})\s*(?P<d>[/|;,])\s*(?P<k2>{_I
 STRUCT_1C = re.compile(r"(?i)Новый\s+(?:Структура|Structure)\s*\(\s*\"(?P<keys>[^\"\n]+)\"\s*,(?P<rest>[^)\n]*)\)")
 CONN_1C = re.compile(r"(?i)Новый\s+(?:HTTPСоединение|HTTPConnection|FTPСоединение|FTPConnection)\s*\((?P<args>[^)]{0,400})\)")
 _LIT = re.compile(r"\"([^\"\n]*)\"")
+# «Вход: ivanov_a : Qwerty2024!», «доступ petrov / Spring#2025», «admin:P@ssw0rd123»: логин без имени поля после слова-метки или типовой служебный логин
+_ACCOUNT_PAIR = re.compile(
+    r"(?i)(?:(?<![\w-])(?:вход|доступ|уч[её]тн\w*\s+(?:запис\w*|данн\w*)|уч[её]тк\w*|уз|креды|credentials?|creds|account|login)\s*[:—-]?\s*(?P<v1>[\w.@\\-]{2,64})"
+    r"|(?<![\w/:@.\\-])(?P<u1>admin|administrator|root|sa|postgres|guest|user|service|backup|svc[_-][\w.-]{1,40}))"
+    r"\s*[:/|]\s*(?!/)(?P<v2>[^\s,;]{6,128})")
+
+
+def _password_like(v: str) -> bool:
+    return bool(re.search(r"[A-Za-zА-Яа-яЁё]", v) and re.search(r"\d|[^\w.-]", v)) and not v.startswith("[") and not _PLACEHOLDER.match(v)
 
 
 def _val(m: re.Match) -> tuple[int, int, str] | None:
@@ -213,7 +225,13 @@ def credentials(text: str) -> list[Found]:
                 if lit:
                     s0 = m.start("args") + args[i].start() + lit.start(1)
                     add(s0, s0 + len(lit.group(1)), kind, "onec_connection")
-    pairs = [f for f in out if f.rule == "credential_pair"]
+    for m in _ACCOUNT_PAIR.finditer(text):
+        v = m.group("v2").rstrip(".:)")
+        if _password_like(v):
+            login = "v1" if m.group("v1") else "u1"
+            add(m.start(login), m.end(login), "login", "account_pair")
+            add(m.start("v2"), m.start("v2") + len(v), "secret", "account_pair")
+    pairs = [f for f in out if f.rule in ("credential_pair", "account_pair")]
     out = [f for f in out if f.rule != "named_field" or not any(f.start < g.end and g.start < f.end for g in pairs)]
     out += _tables(text)
     return out

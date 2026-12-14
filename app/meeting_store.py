@@ -153,6 +153,7 @@ def request(db, transcript_id, *, regenerate=False):
 
 def find(db, transcript_id):
     return db.execute("""SELECT m.state,m.error,m.map_html IS NOT NULL AS has_map,
+                                m.protocol_html IS NOT NULL AS has_protocol,
                                 m.state='done' AND m.analysis_revision<? AS legacy,
                                 CAST(m.stamp AS INTEGER)!=t.revision AS edited
                          FROM meeting_outputs m JOIN transcripts t ON t.id=m.transcript_id
@@ -162,7 +163,8 @@ def find(db, transcript_id):
 def download(db, transcript_id, kind):
     if kind not in ("protocol", "map"):
         return None
-    row = db.execute(f"SELECT {kind}_html FROM meeting_outputs WHERE transcript_id=? AND state='done'",
+    # A failed rebuild keeps the previous protocol available.
+    row = db.execute(f"SELECT {kind}_html FROM meeting_outputs WHERE transcript_id=? AND state IN ('done','failed')",
                      (transcript_id,)).fetchone()
     return row[0] if row else None
 

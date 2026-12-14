@@ -262,6 +262,7 @@ function prepareMeeting() {
           downloads.hidden = false;
           downloads.querySelector("[data-meeting-map]").hidden = !meeting.has_map;
           section.querySelector("[data-meeting-edited]").hidden = !meeting.edited;
+          section.querySelector("[data-meeting-previous]").hidden = true;
           requestForm.hidden = !(meeting.edited || meeting.legacy);
           requestForm.querySelector("button").textContent = meeting.edited ? "Сформировать по правкам" : "Пересобрать протокол";
           return;
@@ -269,6 +270,10 @@ function prepareMeeting() {
         if (meeting.state === "failed") {
           error.textContent = meeting.error || "";
           error.hidden = !meeting.error;
+          downloads.hidden = !meeting.has_protocol;
+          downloads.querySelector("[data-meeting-map]").hidden = !meeting.has_map;
+          section.querySelector("[data-meeting-edited]").hidden = !(meeting.has_protocol && meeting.edited);
+          section.querySelector("[data-meeting-previous]").hidden = !meeting.has_protocol;
           requestForm.querySelector("button").textContent = "Повторить формирование";
           requestForm.hidden = false;
           return;

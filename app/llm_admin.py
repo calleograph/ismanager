@@ -167,6 +167,8 @@ def profile(profile_id=None):
         headers[name] = value
     values["headers"] = headers
     if discovery:
+        with db:
+            audit("llm.models_listed", g.user["id"])   # the server contacts an address the administrator typed
         try:
             connection = llm_catalog.discovery_profile(db, current_app.secret_key, values, profile_id)
             return jsonify(models=list_models(connection))

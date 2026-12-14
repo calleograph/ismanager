@@ -25,6 +25,7 @@ EVENTS = {
     "llm.connection_saved": "Подключение языковой модели сохранено",
     "llm.connection_deleted": "Подключение языковой модели удалено",
     "llm.connection_checked": "Подключение языковой модели проверено",
+    "llm.models_listed": "Запрошен список моделей провайдера",
     "password.changed": "Пароль изменён",
     "sessions.revoked": "Сеансы завершены",
     "storage.saved": "Ресурс хранения сохранён",
