@@ -400,3 +400,10 @@ def test_outlook_message_and_attachment_share_redaction_context(tmp_path):
     assert "violet orbit" not in text and count == 2
     with pytest.raises(FileError):
         extract("msg", XLS)
+
+
+@pytest.mark.parametrize("encoding", ["cp1251", "koi8-r", "cp866"])
+def test_uppercase_russian_text_keeps_its_encoding(encoding):
+    from app.privacy.files import decode_text
+    text = "СПИСОК СОТРУДНИКОВ ОТДЕЛА\nПЕТРОВА АННА СЕРГЕЕВНА;БУХГАЛТЕР\nСИДОРОВ ПЁТР;ИНЖЕНЕР"
+    assert decode_text(text.encode(encoding)) == text

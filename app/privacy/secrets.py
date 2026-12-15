@@ -56,17 +56,17 @@ EXACT: list[tuple[str, str]] = [
     ("mailgun_key", r"\bkey-[a-f0-9]{32}\b"),
     ("jwt", r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     ("url_credentials", r"\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@]{0,64}:(?P<v>[^\s/@]{1,128})@[^\s]+"),
-    ("curl_user", r"(?:curl|wget)\b[^\n]*?\s(?:-u|--user)\s+[\"']?[^\s:\"']+:(?P<v>[^\s\"']+)"),
+    ("curl_user", r"(?:curl|wget)\b[^\n]{0,2000}?\s(?:-u|--user)\s+[\"']?[^\s:\"']+:(?P<v>[^\s\"']+)"),
     ("provider_token", r"(?i)\b(?:twilio|jenkins|sendgrid|hugging\s?face|gitlab(?:\s+runner)?|azure(?:\s+devops)?(?:\s+pat)?|github|slack|stripe|openai|anthropic|vault|telegram(?:\s+bot)?|discord|npm|docker(?:\s+hub)?|yandex|cloudflare|mailgun|pat)"
-                       r"(?:\s+(?:api\s+)?(?:token|key|pat|секрет|ключ|токен))?\s*[:=—-]?\s*(?P<v>(?=[\w.-]*[\d_])(?=[\w.-]*[A-Za-z])[A-Za-z0-9][\w.-]{11,})"),
+                       r"(?:\s+(?:api\s+)?(?:token|key|pat|секрет|ключ|токен))?\s{0,8}[:=—-]?\s{0,8}(?P<v>(?=[\w.-]{0,256}[\d_])(?=[\w.-]{0,256}[A-Za-z])[A-Za-z0-9][\w.-]{11,})"),
     ("db_conn_password", r"(?i)\b(?:password|pwd)\s*=\s*(?P<v>[^;\s'\"]{1,128})(?=;|\s|$|['\"])"),
     ("basic_auth", r"(?i)\bAuthorization\s*:\s*Basic\s+(?P<v>[A-Za-z0-9+/=]{8,})"),
     ("bearer", r"(?i)\b(?:Authorization\s*:\s*)?Bearer\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})"),
-    ("otpauth", r"otpauth://[^\s]*secret=(?P<v>[A-Z2-7]{16,64})"),
+    ("otpauth", r"otpauth://[^\s]{0,512}secret=(?P<v>[A-Z2-7]{16,64})"),
     ("session_cookie", r"(?i)\b(?:PHPSESSID|JSESSIONID|connect\.sid|session_?id|[a-z0-9_]+_session)\s*[=:]\s*(?P<v>[A-Za-z0-9%._-]{16,})"),
     # «PIN 4821», «Новый PIN для терминала — 7730», «код подтверждения 552901»: короткий код без двоеточия
     ("pin_code", r"(?i)(?<![\w-])(?:pin(?:[ -]?code)?|пин(?:[ -]?код\w*)?|cvv2?|cvc2?|код\w*\s+(?:доступа|подтверждения|из\s+(?:смс|sms))|одноразов\w+\s+код\w*|(?:sms|смс)[ -]?код\w*)"
-                 r"(?:\s+[а-яёa-z]{1,20}){0,3}\s*[:=—-]?\s*(?P<v>\d{3,8})(?![\d.,:/]?\d)"),
+                 r"(?:\s{1,8}[а-яёa-z]{1,20}){0,3}\s{0,8}[:=—-]?\s{0,8}(?P<v>\d{3,8})(?![\d.,:/]?\d)"),
 ]
 
 # --- 2. контекст: ключевое слово, разделитель, значение (без пробелов; кавычки — снимаются)
@@ -77,11 +77,12 @@ CONTEXT = re.compile(
 # заглушки из документации и шаблонов (<token>, ${TOKEN}, %PASSWORD%, {{SECRET}}, YOUR_KEY, example-secret, ***) — не секрет
 _PLACEHOLDER = re.compile(r"(?i)^(?:<[^<>]{1,60}>|\$\{[\w.-]{1,60}\}|%[\w]{1,60}%|\{\{\s*[\w.]{1,60}\s*\}\}|your[_-][\w-]*|example[_-][\w-]*|changeme|\.{2,}|…|x{3,}|\*{3,})$")
 _STOP_VALUES = {"не", "нет", "none", "null", "true", "false", "отсутствует", "пустой", "скрыт", "изменён", "изменен", "сменить", "указан", "задан", "был",
-                "будет", "у", "от", "для", "на", "в", "по", "из", "такой", "этот", "тот", "он", "она", "надо", "нужно", "нужен", "нужна", "сбросить", "менять"}
+                "будет", "у", "от", "для", "на", "в", "по", "из", "такой", "этот", "тот", "он", "она", "надо", "нужно", "нужен", "нужна", "сбросить", "менять",
+                "string", "str", "int", "bool", "boolean", "number", "varchar"}                  # типы в коде: password: string
 
 # --- 3. энтропия: случайная строка рядом с маркерной фразой
 # ключевое слово, до четырёх слов, затем значение, похожее на пароль (буквы и цифры или спецсимволы): упоминание пароля администратора
-NEAR = re.compile(r"(?i)(?<![\w-])(?:парол[ьяеюи]\w*|password|passwd|pwd|passphrase|pass|секрет\w*|secret|токен\w*|token|api[\s_-]?key)(?:\s+[а-яёa-z]{1,20}\b){0,5}(?:\s*\([^)\n]{0,30}\))?\s*[.…]*\s*[:=—-]?\s*[«\"']?(?<![^\s:=—«\"'-])(?P<v>(?=[^\s\"'»]*\d)(?=[^\s\"'»]*[A-Za-zА-Яа-яЁё])[^\s\"'»,;]{6,128})")
+NEAR = re.compile(r"(?i)(?<![\w-])(?:парол[ьяеюи]\w*|password|passwd|pwd|passphrase|pass|секрет\w*|secret|токен\w*|token|api[\s_-]?key)(?:\s{1,8}[а-яёa-z]{1,20}\b){0,5}(?:\s{0,8}\([^)\n]{0,30}\))?\s{0,8}[.…]{0,8}\s{0,8}[:=—-]?\s{0,8}[«\"']?(?<![^\s:=—«\"'-])(?P<v>(?=[^\s\"'»]{0,256}\d)(?=[^\s\"'»]{0,256}[A-Za-zА-Яа-яЁё])[^\s\"'»,;]{6,128})")
 _MARKER = re.compile(r"(?i)(?:временн\w+ ключ|одноразов\w+ (?:ключ|код|пароль)|diagnostic key|one-?time|резервн\w+ код|recovery code|backup code)")
 _TOKENISH = re.compile(r"[A-Za-z0-9_+/=-]{16,}")
 
@@ -173,9 +174,11 @@ CONN_1C = re.compile(r"(?i)Новый\s+(?:HTTPСоединение|HTTPConnecti
 _LIT = re.compile(r"\"([^\"\n]*)\"")
 # «Вход: ivanov_a : Qwerty2024!», «доступ petrov / Spring#2025», «admin:P@ssw0rd123»: логин без имени поля после слова-метки или типовой служебный логин
 _ACCOUNT_PAIR = re.compile(
-    r"(?i)(?:(?<![\w-])(?:вход|доступ|уч[её]тн\w*\s+(?:запис\w*|данн\w*)|уч[её]тк\w*|уз|креды|credentials?|creds|account|login)\s*[:—-]?\s*(?P<v1>[\w.@\\-]{2,64})"
-    r"|(?<![\w/:@.\\-])(?P<u1>admin|administrator|root|sa|postgres|guest|user|service|backup|svc[_-][\w.-]{1,40}))"
-    r"\s*[:/|]\s*(?!/)(?P<v2>[^\s,;]{6,128})")
+    r"(?i)(?:(?<![\w-])(?:вход|доступ|уч[её]тн\w*\s+(?:запис\w*|данн\w*)|уч[её]тк\w*|уз|креды|credentials?|creds|account|login)\s{0,8}[:—-]?\s{0,8}(?P<v1>(?=[\w.@\\-]{0,63}[A-Za-z0-9])[\w.@\\-]{2,64})"
+    r"|(?<![\w/:@.\\-])(?P<u1>admin|administrator|root|sa|postgres|guest|user|svc[_-][\w.-]{1,40}))"
+    r"[ \t]{0,8}[:/|][ \t]{0,8}(?![/\"'«])(?P<v2>[^\s,;]{6,128})")
+# не пароль: ссылка, путь, тег образа («postgres:16-alpine»), строка /etc/passwd
+_PATH_OR_TAG = re.compile(r"(?i:[a-z][\w+.-]{0,20}://)|[\w.~-]*(?:/[\w.:~-]+){2,}/?$|[a-z_.~-]+/[a-z_.~-]+$|\d{2,5}/|\d{1,3}(?:\.\d+)*(?:-[a-z][a-z0-9.]*)+$|x?:\d+:\d+:")
 
 
 def _password_like(v: str) -> bool:
@@ -227,12 +230,17 @@ def credentials(text: str) -> list[Found]:
                     add(s0, s0 + len(lit.group(1)), kind, "onec_connection")
     for m in _ACCOUNT_PAIR.finditer(text):
         v = m.group("v2").rstrip(".:)")
-        if _password_like(v):
+        glued = m.group("u1") and text[m.end("u1"):m.start("v2")] == "/"        # «admin/Qwerty1» — пароль, «admin/settings2» — путь
+        # «user: ivanov2», «user: CORP\\ivanov», «user: a@example.com» — обычное поле учётной записи, «user:Qw1!ty» — пара
+        field = (m.group("u1") or "").lower() == "user" and (v == v.lower() or re.search(r"\\|@[\w-]+\.", v))
+        if _password_like(v) and not _PATH_OR_TAG.match(v) and not (glued and v == v.lower()) and not field:
             login = "v1" if m.group("v1") else "u1"
             add(m.start(login), m.end(login), "login", "account_pair")
             add(m.start("v2"), m.start("v2") + len(v), "secret", "account_pair")
     pairs = [f for f in out if f.rule in ("credential_pair", "account_pair")]
-    out = [f for f in out if f.rule != "named_field" or not any(f.start < g.end and g.start < f.end for g in pairs)]
+    # поле целиком секретно («apiToken: "svc/abc 123"») — пара внутри него не сужает скрываемое
+    out = [f for f in out if f.rule != "named_field" or not any(f.start < g.end and g.start < f.end for g in pairs
+                                                              if not (f.category == "secret" and f.start <= g.start and g.end <= f.end))]
     out += _tables(text)
     return out
 
@@ -247,7 +255,7 @@ def _tables(text: str) -> list[Found]:
             cells = list(re.finditer(r"[^|]+", line))
             for a, b in zip(cells, cells[1:]):
                 label = a.group(0).strip()
-                kind = "secret" if len(label) <= 40 and not re.search(r"[=:]", label) and re.search(r"(?i)парол|password|passwd|\bpwd\b|токен|token|api[ -]?key|ключ|secret|секрет", label) else ""
+                kind = "secret" if len(label) <= 40 and not re.search(r"[=:]", label) and re.search(r"(?i)парол|password|passwd|\bpwd\b|токен|token|api[ -]?key|ключ(?!ев)|secret(?!ar)|секрет(?!ар)", label) else ""
                 v = b.group(0).strip()
                 if kind and " " not in v and "=" not in v and is_value(v):
                     s0 = start + b.start() + b.group(0).index(v)
@@ -293,12 +301,17 @@ def find_secrets(text: str) -> list[Found]:
     return [_whole(text, f) for f in _find(shadow(text))]
 
 
+_PREPOSITION = re.compile(r"(?i)(?<!\w)(?:в|во|за|до|с|со|к|на|от|из|для|по|у|о|об)\s+$")
+
+
 def _find(text: str) -> list[Found]:
     out: list[Found] = []
     for rid, rx in _EXACT:
         for m in rx.finditer(text):
             if "v" in rx.groupindex and m.group("v") is not None:
                 v = m.group("v").rstrip(".,")
+                if rid == "pin_code" and _PREPOSITION.search(text[max(0, m.start("v") - 8):m.start("v")]):
+                    continue                  # «код подтверждения придёт в 2025 году», «PIN нужен для 500 карт» — не код
                 if v.startswith("[") or _PLACEHOLDER.match(v):
                     continue                  # метка уже выполненной замены («password=[секрет удалён]»)
                 out.append(Found(m.start("v"), m.start("v") + len(v), "secret", rid))
@@ -362,7 +375,8 @@ def explicit_fields(text):
                 stop = len(text) if stop < 0 else stop
                 following = text[end + 1:stop]
                 if following.strip() and len(following) - len(following.lstrip(" \t")) <= indent:
-                    if end + 1 == first and not block[1]:
+                    # «Пароль:» с значением на следующей строке; обычная фраза под пустым полем — не значение
+                    if end + 1 == first and not block[1] and len(following.strip()) <= 64 and len(following.split()) <= 4:
                         end = stop
                     break
                 end = stop
@@ -387,7 +401,11 @@ def explicit_fields(text):
             if delimiter:
                 end = delimiter.start()
         pos = max(match.end(), end)
-        if start < end and text[start:end].strip() not in ("", _REDACTED):
+        while start < end and text[start].isspace():              # переводы строк вокруг значения остаются
+            start += 1
+        while start < end and text[end - 1].isspace():
+            end -= 1
+        if start < end and text[start:end] != _REDACTED:
             yield Found(start, end, "secret", "ticket_field")
 
 

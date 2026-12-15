@@ -11,6 +11,17 @@
     {% endfor %}
   </form>
   {% endif %}
+  {% if enabled %}{% set schedule=maintenance.schedule %}{% set scheduled=maintenance.scheduled %}
+  <form class="admin-schedule" method="post" action="{{ url_for('admin.maintenance_schedule') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="schedule-toggle"><input type="checkbox" name="enabled" value="1"{% if schedule.enabled %} checked{% endif %}> Устанавливать новые выпуски автоматически</label>
+    <label>Время <input type="time" name="time" value="{{ schedule.time }}" required></label>
+    <label>Часовой пояс <input name="timezone" value="{{ schedule.timezone }}" placeholder="время сервера" pattern="[A-Za-z0-9_+/\-]{0,64}" maxlength="64" autocomplete="off" aria-describedby="schedule-help"></label>
+    <button class="secondary">Сохранить расписание</button>
+    <p class="muted" id="schedule-help">Перед обновлением создаётся резервная копия. Если идут распознавание, протокол или обезличивание, помощник ждёт до двух часов, иначе переносит попытку на следующую ночь.
+      {% if schedule.enabled and scheduled.next %}Следующая проверка: {{ scheduled.next[8:10] }}.{{ scheduled.next[5:7] }} в {{ scheduled.next[11:16] }} (UTC{{ scheduled.next[16:] }}).{% endif %}
+      {% if scheduled.message %}<br>Последняя попытка: {{ scheduled.message }}{% endif %}</p>
+  </form>
+  {% endif %}
   <p data-message role="status">{{ report.message or ('Помощник выполняет команду.' if operator=='busy' else '') }}</p>
   <p data-connection role="status" hidden></p>
   <progress data-running aria-label="Выполнение команды"{% if operator!='busy' and report.state!='running' %} hidden{% endif %}></progress>

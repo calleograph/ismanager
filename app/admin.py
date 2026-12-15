@@ -5,15 +5,18 @@ import re
 import socket
 import sqlite3
 import ssl
+import time
 from pathlib import Path
 from uuid import UUID
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
+import click
+from flask.cli import with_appcontext
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 from ldap3.utils.dn import parse_dn
 
-from . import directory, journal, llm_admin, meeting_store, telemetry, watch_admin
+from . import directory, journal, llm_admin, meeting_store, redaction_batch, telemetry, watch_admin
 from .asr_store import model_status
 from .auth import protected, reveal
 from .db import audit, auth_settings, get_db
@@ -231,6 +234,29 @@ def control_record(name):
     return {}, 0
 
 
+@click.command("active-work")
+@with_appcontext
+def active_work():
+    """Print the number of jobs a restart would interrupt. The host helper waits for zero before a nightly update."""
+    db = get_db()
+    count = db.execute("""SELECT (SELECT COUNT(*) FROM transcripts WHERE status='running')
+        + (SELECT COUNT(*) FROM meeting_outputs WHERE state='running')
+        + (SELECT COUNT(*) FROM watch_files WHERE state IN ('running','publishing'))""").fetchone()[0]
+    # Browser redaction lives in memory: queued files and unread results are lost on restart.
+    temp = redaction_batch.connect_temp()
+    try:
+        count += temp.execute("""SELECT (SELECT COUNT(*) FROM redaction_batch_files f JOIN redaction_batches b ON b.id=f.batch_id
+                                         WHERE b.expires>unixepoch() AND f.state IN ('queued','running','done'))
+            + (SELECT COUNT(*) FROM redaction_inline_progress WHERE activity>unixepoch()-180)""").fetchone()[0]
+    finally:
+        temp.close()
+    click.echo(count)
+
+
+SCHEDULE_DEFAULT = {"enabled": True, "time": "01:00", "timezone": ""}
+_helper_refresh = [0.0]
+
+
 @bp.get("/maintenance/status")
 def maintenance_status():
     report, stamp = control_record("operation.json")
@@ -248,7 +274,40 @@ def maintenance_status():
         message = legacy.get("message", "")
         report = {"id": str(old_stamp), "message": message, "events": [],
                   "state": "running" if message.startswith("Выполняется операция:") or operator == "busy" else "idle"}
-    return {"operator": operator, "report": report, "installed": current_app.config["VERSION"], "release": release}
+    saved, _ = control_record("autoupdate.json")
+    schedule = {key: saved.get(key, value) for key, value in SCHEDULE_DEFAULT.items()}
+    scheduled, _ = control_record("autoupdate-status.json")
+    if operator == "ready" and not scheduled and time.monotonic() - _helper_refresh[0] > 600:
+        # Helpers from 0.12 and earlier keep running old code after an update. Any command started with the new
+        # scripts makes such a helper restart with nightly updates.
+        _helper_refresh[0] = time.monotonic()
+        try:
+            operator_request("check")
+        except OSError:
+            pass
+    return {"operator": operator, "report": report, "installed": current_app.config["VERSION"], "release": release,
+            "schedule": schedule, "scheduled": scheduled}
+
+
+@bp.post("/maintenance/schedule")
+def maintenance_schedule():
+    enabled = request.form.get("enabled") == "1"
+    at = request.form.get("time", "")
+    zone = request.form.get("timezone", "").strip()
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not re.fullmatch(r"[A-Za-z0-9_+/-]{0,64}", zone):
+        flash("Укажите время в формате ЧЧ:ММ и часовой пояс вида Europe/Moscow или оставьте его пустым.", "error")
+        return redirect(url_for("admin.index", _anchor="maintenance"))
+    try:
+        accepted = operator_request(f"schedule:{int(enabled)}:{at}:{zone}") == b"ok"
+    except OSError:
+        accepted = False
+    if accepted:
+        with get_db():
+            audit("maintenance.schedule", g.user["id"])
+        flash("Расписание обновлений сохранено.", "info")
+    else:
+        flash("Помощник не принял расписание. Если он установлен до версии 0.13, выполните ./install.sh --operator в каталоге установки.", "error")
+    return redirect(url_for("admin.index", _anchor="maintenance"))
 
 
 @bp.post("/maintenance")

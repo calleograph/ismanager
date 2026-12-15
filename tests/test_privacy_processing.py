@@ -223,3 +223,38 @@ def test_short_codes_and_account_pairs_without_field_names(text, secret):
 def test_ordinary_text_near_access_words_is_not_a_secret(text):
     from app.privacy.secrets import find_secrets
     assert find_secrets(text) == []
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("image: postgres:16-alpine", "16-alpine"), ("root:x:0:0:root:/root:/bin/bash", "/bin/bash"),
+    ("admin/settings2 открыть", "settings2"), ("user: ivanov2", "ivanov2"), ("password: string", "string"),
+    ("код подтверждения придёт в 2025 году", "2025"), ("PIN нужен для 500 карт", "500"),
+    ("| Секретарь | Иванова2024 |", "Иванова2024"),
+])
+def test_paths_tags_types_and_prepositions_are_not_secrets(text, kept):
+    from app.privacy.secrets import find_secrets
+    assert not any(kept in text[f.start:f.end] for f in find_secrets(text))
+
+
+def test_whole_quoted_field_wins_over_a_pair_inside_it():
+    from app.privacy.secrets import find_secrets
+    text = 'apiToken: "svc/abc123 хвост"'
+    assert any(text[f.start:f.end] == "svc/abc123 хвост" for f in find_secrets(text))
+
+
+def test_empty_form_field_keeps_the_following_sentence():
+    text = "Пароль:\nЗавтра обсудим доступ к серверу и порядок работы.\n"
+    assert mask_explicit_fields(text) == (text, 0)
+    assert "Qwerty7" not in mask_explicit_fields("Пароль:\nQwerty7\n")[0]
+
+
+@pytest.mark.parametrize("head", ["пароль", "PIN", "ИНН", "логин", "вход", "github", "curl -u", "otpauth://", ""])
+@pytest.mark.parametrize("fill", [" ", "\n ", "а", "a1."])
+def test_detectors_stay_linear_on_long_runs(head, fill):
+    import time
+    from app.privacy.secrets import find_secrets
+    text = head + fill * (40000 // len(fill)) + "!"
+    started = time.perf_counter()
+    find_secrets(text)
+    find_structured(text)
+    assert time.perf_counter() - started < 2

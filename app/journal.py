@@ -20,6 +20,7 @@ EVENTS = {
     "maintenance.check": "Запрошена проверка обновлений",
     "maintenance.rollback": "Запрошен откат версии",
     "maintenance.update": "Запрошено обновление",
+    "maintenance.schedule": "Расписание обновлений изменено",
     "meetings.settings": "Настройки протоколов и карт изменены",
     "llm.settings": "Настройки языковой модели изменены",
     "llm.connection_saved": "Подключение языковой модели сохранено",

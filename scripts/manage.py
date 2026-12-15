@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -306,6 +307,12 @@ def operate(action, archive=None):
                 else f"Последний релиз {tag}. Установлена версия {installed}.")
     if action == "update":
         return change_version(latest())
+    if action == "auto-update":
+        tag = latest()
+        installed = (ROOT / "VERSION").read_text().strip()
+        if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, installed.split("."))):
+            return f"Установлена актуальная версия {installed}."
+        return change_version(tag)
     if action == "rollback":
         if not (STATE / "previous").exists():
             raise ValueError("Предыдущая установленная версия отсутствует.")
@@ -343,40 +350,71 @@ def operate(action, archive=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("install", "start", "check", "update", "rollback", "backup", "restore", "status", "recover"))
+    parser.add_argument("command", choices=("install", "start", "check", "update", "auto-update", "rollback", "backup", "restore",
+                                            "status", "recover", "active-work"))
     parser.add_argument("archive", nargs="?")
     args = parser.parse_args()
     os.umask(0o077)
-    with (STATE / "operation.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        marker = STATE / "control" / "maintenance"
-        if (STATE / "pending.json").exists():
-            recover_version()
-            marker.unlink(missing_ok=True)
-        if args.command == "recover":
-            if marker.exists():
-                start()
-                marker.unlink()
+    if args.command == "active-work":
+        print(active_work())
+        return
+    try:
+        with (STATE / "operation.lock").open("a") as lock:
+            locked_main(lock, args)
+    finally:
+        refresh_helper()
+
+
+def active_work():
+    """Running jobs and unfinished browser redaction, which lives in memory and would be lost on restart."""
+    return int(compose("exec", "-T", "web", "flask", "--app", "app", "active-work", capture=True, stderr=subprocess.DEVNULL, timeout=60))
+
+
+def refresh_helper():
+    """Helpers from 0.12 and earlier keep their old code after an update. SIGUSR1 ends such a helper and systemd starts the new one."""
+    try:
+        parent = Path(f"/proc/{os.getppid()}")
+        if str(ROOT / "scripts/host_helper.py") not in (parent / "cmdline").read_bytes().decode(errors="replace").split("\0"):
             return
-        changing = args.command in {"update", "rollback", "backup", "restore", "start", "install"}
-        if args.command in {"check", "update", "rollback", "backup"}:
-            operation.update({"id": secrets.token_hex(8), "action": args.command, "events": []})
-            progress("Команда принята")
-        if changing and args.command not in {"update", "rollback", "restore"}:
-            replace(marker, "maintenance", 0o644)
-        try:
-            result = operate(args.command, args.archive)
-            progress(result, state="done")
-            print(result)
-        except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError, KeyError) as err:
-            # Subprocess arguments and stdout can contain installation secrets. Only controlled messages enter the web UI.
-            detail = str(err) if type(err) is ValueError else "Проверьте журнал .runtime/operator.log или вывод команды на сервере."
-            recovered = "Предыдущая версия снова работает. " if operation.get("message") == "Предыдущая версия снова работает" else ""
-            progress("Операция не завершена. " + recovered + detail, state="error")
-            raise
-        finally:
-            if changing and not (STATE / "pending.json").exists():
-                marker.unlink(missing_ok=True)
+        ticks = int((parent / "stat").read_text().rsplit(")", 1)[1].split()[19])
+        boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
+        started = boot + ticks / os.sysconf("SC_CLK_TCK")
+        if max((ROOT / "scripts" / name).stat().st_mtime for name in ("host_helper.py", "manage.py")) > started + 1:
+            os.kill(os.getppid(), signal.SIGUSR1)
+    except (OSError, ValueError, IndexError, StopIteration):
+        pass
+
+
+def locked_main(lock, args):
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    marker = STATE / "control" / "maintenance"
+    if (STATE / "pending.json").exists():
+        recover_version()
+        marker.unlink(missing_ok=True)
+    if args.command == "recover":
+        if marker.exists():
+            start()
+            marker.unlink()
+        return
+    changing = args.command in {"update", "auto-update", "rollback", "backup", "restore", "start", "install"}
+    if args.command in {"check", "update", "auto-update", "rollback", "backup"}:
+        operation.update({"id": secrets.token_hex(8), "action": args.command, "events": []})
+        progress("Команда принята")
+    if changing and args.command not in {"update", "auto-update", "rollback", "restore"}:
+        replace(marker, "maintenance", 0o644)
+    try:
+        result = operate(args.command, args.archive)
+        progress(result, state="done")
+        print(result)
+    except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError, KeyError) as err:
+        # Subprocess arguments and stdout can contain installation secrets. Only controlled messages enter the web UI.
+        detail = str(err) if type(err) is ValueError else "Проверьте журнал .runtime/operator.log или вывод команды на сервере."
+        recovered = "Предыдущая версия снова работает. " if operation.get("message") == "Предыдущая версия снова работает" else ""
+        progress("Операция не завершена. " + recovered + detail, state="error")
+        raise
+    finally:
+        if changing and not (STATE / "pending.json").exists():
+            marker.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

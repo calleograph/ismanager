@@ -4,6 +4,7 @@ import codecs
 import csv
 import io
 import json
+import math
 import os
 import posixpath
 import re
@@ -137,7 +138,24 @@ def decode_text(data, *, csv_export=False):
             )["encoding"]
             or "windows-1251"
         )
+        if enc.lower() in _CYRILLIC:
+            # chardet relies on letter case, so uppercase cp1251 is taken for koi8-r; letter frequencies decide instead
+            enc = max(_CYRILLIC, key=lambda e: _russian(data[:65536].decode(e, "replace")) - 3 * (e == "koi8-r"))
         return safe_text(data.decode(enc))
+
+
+_CYRILLIC = ("windows-1251", "ibm866", "koi8-r")
+_LETTERS = dict(zip("оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфёъ", (110, 85, 80, 74, 67, 63, 55, 47, 45, 44, 35, 32, 30, 28, 26, 20, 19, 17, 17,
+                                                        16, 16, 15, 12, 10, 9, 7, 6, 5, 4, 3, 3, 1, .4)))
+
+
+def _russian(text):
+    """How much a decoding looks like Russian: frequent letters score high, rare letters and box drawing score low."""
+    score = -3.0 * len(re.findall(r"[а-яё][А-ЯЁ]", text))
+    for char, n in Counter(text).items():
+        if char > "\x7f" and char not in "№«»—–…“”\xa0":
+            score += n * (math.log(_LETTERS.get(char.lower(), 0.1)) + 0.05 * char.islower())
+    return score
 
 
 def header(value, allow_qualified):

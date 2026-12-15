@@ -55,6 +55,21 @@ def check_folder_form(page):
     expect(select).to_have_value(chosen)
 
 
+def check_schedule(page, origin, operations):
+    page.goto(origin + "/admin/")
+    form = page.locator("form.admin-schedule")
+    expect(form.get_by_role("checkbox", name="Устанавливать новые выпуски автоматически")).to_be_checked()
+    expect(form.get_by_label("Время")).to_have_value("01:00")
+    expect(form).to_contain_text("Следующая проверка: 16.12 в 01:00 (UTC+03:00)")
+    form.get_by_label("Время").fill("02:30")
+    form.get_by_label("Часовой пояс").fill("Europe/Moscow")
+    form.get_by_role("button", name="Сохранить расписание").click()
+    expect(page.get_by_text("Расписание обновлений сохранено.")).to_be_visible()
+    assert "schedule:1:02:30:Europe/Moscow" in operations
+    if os.environ.get("SCHEDULE_SHOT"):
+        page.locator("#maintenance").screenshot(path=os.environ["SCHEDULE_SHOT"])
+
+
 def check_maintenance(page, origin, operations):
     # Trigger the real confirmation dialog, Flask authorization and audit event.
     # A stand-in for the host operator accepts the request in this isolated test.
@@ -193,6 +208,7 @@ def run(directory):
             origin = f"http://127.0.0.1:{server.server_port}"
             check_bookmark(page, origin, password)
             check_folder_form(page)
+            check_schedule(page, origin, operations)
             check_maintenance(page, origin, operations)
             check_llm(page, origin)
             with browser.new_context(storage_state=page.context.storage_state()) as metrics:
@@ -218,5 +234,7 @@ def run(directory):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CONTROL_DIR=directory):
+        # A 0.13 helper reports the nightly schedule as soon as it starts.
+        Path(directory, "autoupdate-status.json").write_text(json.dumps({"enabled": True, "next": "2026-12-16T01:00+03:00"}))
         run(directory)
     print("Admin bookmark, unsaved choices, interrupted search, maintenance confirmations, metrics polling, and LLM settings passed.")

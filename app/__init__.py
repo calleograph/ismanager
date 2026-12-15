@@ -226,4 +226,5 @@ def create_app(config=None):
         return response
 
     app.cli.add_command(auth.admin_password)
+    app.cli.add_command(admin.active_work)
     return app

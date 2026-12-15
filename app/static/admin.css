@@ -61,3 +61,8 @@
  .folder-fields .resource-search small{flex:1}
 }
 .admin-maintenance[data-state=error] [data-message]{color:var(--error);font-weight:600}
+.admin-schedule{display:flex;flex-wrap:wrap;align-items:end;gap:.6rem 1rem;margin:.9rem 0 .4rem;padding-top:.8rem;border-top:1px solid var(--line)}
+.admin-schedule label{display:flex;flex-direction:column;gap:.25rem;font-size:.88rem}
+.admin-schedule .schedule-toggle{flex-direction:row;align-items:center;gap:.45rem;flex-basis:100%}
+.admin-schedule input[name=timezone]{width:13rem}
+.admin-schedule p{flex-basis:100%;margin:0}
