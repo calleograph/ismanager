@@ -120,6 +120,11 @@ redactionForm.addEventListener('submit', async event => {
         if (result) {
           document.querySelector('#main > .redact-result')?.remove();
           redactionForm.before(result);
+          // reset() clears the text and the files; the chosen settings become the defaults and survive it
+          const {profile, glossary} = redactionForm.elements;
+          for (const option of profile.options) option.defaultSelected = option.selected;
+          redactionForm.querySelectorAll('[name="groups"]').forEach(box => { box.defaultChecked = box.checked; });
+          glossary.defaultValue = glossary.value;
           redactionForm.reset();
           redactionForm.elements.nonce.value = html.querySelector('#redaction-form [name="nonce"]').value;
           const title = result.querySelector('h2');

@@ -378,7 +378,7 @@ class Directory:
                     continue
                 try:
                     yield self.stat(entry.name)
-                except (FileNotFoundError, ValueError):
+                except (FileNotFoundError, PermissionError, ValueError):
                     continue
 
     def copy_source(self, snap, destination, max_bytes=MAX_AUDIO):

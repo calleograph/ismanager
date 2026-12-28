@@ -117,7 +117,11 @@
     reset();
     if (!hasFiles(event)) return;
     event.preventDefault();
-    if (busy()) return;
+    if (busy()) {
+      error.textContent = "Дождитесь окончания обработки.";
+      error.hidden = false;
+      return;
+    }
 
     const {files, items} = event.dataTransfer;
     const hasFolder = Array.from(items).some(item => item.webkitGetAsEntry?.()?.isDirectory);

@@ -55,7 +55,7 @@
 .pass-breakdown dt{color:var(--muted)}.pass-breakdown dd{margin:0}
 #pass-settings{margin:0}
 #pass-settings>summary{font-weight:650}
-#pass-error{color:var(--danger,var(--text));margin:5px 0 8px}
+#pass-error{color:var(--error);margin:5px 0 8px}
 #pass-error:empty{display:none}
 .pass-result-head>div:last-child{flex-shrink:0}
 .pass-row button{min-width:36px;min-height:36px}

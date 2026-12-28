@@ -214,3 +214,21 @@ def test_build_uses_staged_files_and_target_tags(tmp_path, monkeypatch):
     assert len(run.call_args_list) == 2
     for call, service, file in zip(run.call_args_list, ["worker","web"], ["Dockerfile.worker","Dockerfile"]):
         assert call.args[-5:] == ("-f", str(tmp_path / file), "-t", "fixture-" + service + ":1234", str(tmp_path))
+
+
+def test_nightly_update_skips_a_release_that_failed_or_was_rolled_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(manage, "STATE", tmp_path)
+    monkeypatch.setattr(manage, "ROOT", tmp_path)
+    (tmp_path / "VERSION").write_text("1.0.0")
+    monkeypatch.setattr(manage, "latest", lambda: "v1.1.0")
+    change = Mock(return_value="ok")
+    monkeypatch.setattr(manage, "change_version", change)
+    assert manage.operate("auto-update") == "ok"
+    change.assert_called_once_with("v1.1.0", hold="v1.1.0")
+    (tmp_path / "held-release").write_text("v1.1.0")
+    assert "пропускает" in manage.operate("auto-update") and change.call_count == 1
+    manage.operate("update")
+    assert not (tmp_path / "held-release").exists()
+    (tmp_path / "previous").write_text("abc")
+    manage.operate("rollback")
+    assert (tmp_path / "held-release").read_text() == "v1.0.0"

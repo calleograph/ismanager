@@ -1,4 +1,7 @@
 name: ismanager
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
 services:
   web:
     image: ${COMPOSE_PROJECT_NAME:-ismanager}-web:${APP_REVISION:-local}
@@ -23,6 +26,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     init: true
+    logging: *logging
   worker:
     image: ${COMPOSE_PROJECT_NAME:-ismanager}-worker:${APP_REVISION:-local}
     build:
@@ -44,6 +48,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     init: true
+    logging: *logging
   redactor:
     image: ${COMPOSE_PROJECT_NAME:-ismanager}-web:${APP_REVISION:-local}
     command: ["python", "-m", "app.redaction_worker"]
@@ -64,6 +69,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     init: true
+    logging: *logging
     healthcheck:
       test: ["CMD", "python", "-m", "app.redaction_worker", "health"]
       interval: 15s
@@ -85,6 +91,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     init: true
+    logging: *logging
     healthcheck:
       test: ["CMD", "python", "-m", "app.meeting_worker", "health"]
       interval: 10s

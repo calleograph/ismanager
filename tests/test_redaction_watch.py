@@ -298,3 +298,23 @@ with folder_watch.connect(':memory:') as db:
     assert not folder_watch.work(db,Path(sys.argv[1]),None,'')
 """
     subprocess.run([sys.executable, "-c", python, str(tmp_path)], check=True)
+
+
+@pytest.mark.parametrize("kind", ["transcription", "redaction"])
+def test_a_job_that_keeps_killing_its_worker_ends_up_failed(tmp_path, kind):
+    with folder_watch_db() as db:
+        db.execute("INSERT INTO watch_resources(name,kind) VALUES('test','local')")
+        db.execute("INSERT INTO watch_rules(name,kind,input_resource) VALUES('r',?,1)", (kind,))
+        db.execute("""INSERT INTO watch_files(rule_id,name,stamp,state,seen_since,updated,output_name,output_key)
+                      VALUES(1,'a','s','running',0,0,'a.txt','k')""")
+        watch.recover(db, tmp_path, kind=kind)
+        assert db.execute("SELECT state FROM watch_files").fetchone()[0] == "queued"
+        db.execute("UPDATE watch_files SET state='running'")
+        watch.recover(db, tmp_path, kind=kind)
+        assert db.execute("SELECT state FROM watch_files").fetchone()[0] == "failed"
+
+
+def folder_watch_db():
+    db = watch.connect(":memory:")
+    asr_store.init_db(db)
+    return db

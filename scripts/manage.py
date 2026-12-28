@@ -245,7 +245,7 @@ def recover_version():
     pending.unlink()
 
 
-def change_version(target, *, rollback=False):
+def change_version(target, *, rollback=False, hold=""):
     if git("status", "--porcelain"):
         raise ValueError("В рабочей копии есть незакоммиченные правки.")
     old = git("rev-parse", "HEAD")
@@ -285,6 +285,8 @@ def change_version(target, *, rollback=False):
         start()
     except BaseException:
         progress("Ошибка переключения. Возвращаем предыдущую версию")
+        if hold:
+            replace(STATE / "held-release", hold)          # the nightly update must not repeat this every night
         recover_version()
         progress("Предыдущая версия снова работает")
         raise
@@ -306,17 +308,25 @@ def operate(action, archive=None):
         return (f"Установлена актуальная версия {tag}." if tag == "v" + installed
                 else f"Последний релиз {tag}. Установлена версия {installed}.")
     if action == "update":
-        return change_version(latest())
+        result = change_version(latest())
+        (STATE / "held-release").unlink(missing_ok=True)
+        return result
     if action == "auto-update":
         tag = latest()
         installed = (ROOT / "VERSION").read_text().strip()
         if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, installed.split("."))):
             return f"Установлена актуальная версия {installed}."
-        return change_version(tag)
+        held = STATE / "held-release"
+        if held.exists() and held.read_text().strip() == tag:
+            return f"Выпуск {tag} откатили или он не установился, ночное обновление его пропускает. Поставить его можно кнопкой «Обновить»."
+        return change_version(tag, hold=tag)
     if action == "rollback":
         if not (STATE / "previous").exists():
             raise ValueError("Предыдущая установленная версия отсутствует.")
-        return change_version((STATE / "previous").read_text().strip(), rollback=True)
+        left = "v" + (ROOT / "VERSION").read_text().strip()
+        result = change_version((STATE / "previous").read_text().strip(), rollback=True)
+        replace(STATE / "held-release", left)
+        return result
     if action == "backup":
         try:
             compose("stop")

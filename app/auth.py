@@ -110,7 +110,8 @@ def reserve_login(login):
     now = int(time.time())
     policy = auth_settings()
     ip_key = digest("ip:" + str(request.remote_addr))
-    user_key = digest("user:" + login.casefold())
+    # «DOMAIN\\user», «user@domain» and «user» reach the same account and share one counter
+    user_key = digest("user:" + login.casefold().rsplit("\\", 1)[-1].split("@", 1)[0])
     reservations = []
     with db:
         db.execute("DELETE FROM attempts WHERE until<=?", (now,))

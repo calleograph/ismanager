@@ -63,7 +63,9 @@
     }
     byId('pass-error').textContent = mode === 'custom' ? '' : issue;
     submit.disabled = more.disabled = Boolean(issue);
-    empty.textContent = submit.disabled ? issue : 'Нажмите «' + labels[mode][1] + '», чтобы получить варианты.';
+    // the message already stands next to the fields, except in the custom mode
+    empty.textContent = !issue ? 'Нажмите «' + labels[mode][1] + '», чтобы получить варианты.'
+      : mode === 'custom' ? issue : 'Варианты появятся после исправления настроек.';
   }
   function setMode(mode) {
     clear();

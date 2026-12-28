@@ -258,3 +258,14 @@ def test_detectors_stay_linear_on_long_runs(head, fill):
     find_secrets(text)
     find_structured(text)
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("text, hidden, kept", [
+    ("Ссылка https://intranet.example.ru/a?token=abc123def456 открыта", "abc123def456", " открыта"),
+    ("тел 7 916 111 22 33, перезвонить", "916 111", ", перезвонить"),
+    ("Ticket 4421: user cannot open CRM", None, "user cannot open CRM"),
+])
+def test_links_phones_and_english_words_after_user(text, hidden, kept):
+    result = processing.analyze(text).text
+    assert kept in result and "удалён] открыта" not in result
+    assert hidden is None or hidden not in result

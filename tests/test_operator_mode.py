@@ -131,6 +131,11 @@ def test_nightly_update_waits_for_jobs_and_skips_after_the_window(tmp_path, monk
 
     monkeypatch.setattr(host_helper, "SCHEDULE", tmp_path / "autoupdate.json")
     monkeypatch.setattr(host_helper, "SCHEDULE_STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(host_helper, "STATE", tmp_path)
+    (tmp_path / "control").mkdir()
+    (tmp_path / "control/operator-disabled").touch()
+    assert not host_helper.scheduled_update(False) and not (tmp_path / "status.json").exists()
+    (tmp_path / "control/operator-disabled").unlink()
     planned = datetime(2026, 12, 16, 1, 0, tzinfo=timezone.utc)
     clock = [planned + timedelta(minutes=5)]
     monkeypatch.setattr(host_helper, "slots", lambda *_: (clock[0], planned, planned + timedelta(days=1)))

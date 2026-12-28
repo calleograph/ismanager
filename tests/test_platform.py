@@ -170,3 +170,11 @@ def test_concurrent_boot_initializes_all_modules(tmp_path):
             return get_temp_db().execute("SELECT COUNT(*) FROM redaction_batch_files").fetchone()[0]
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert list(pool.map(boot, range(6))) == [0] * 6
+
+
+def test_account_aliases_share_one_lockout_counter(tmp_path):
+    app = create_app(dict(DATA_DIR=tmp_path, SECRET_KEY=secrets.token_hex(32), TESTING=True))
+    with app.test_request_context(environ_base={"REMOTE_ADDR": "192.0.2.1"}):
+        from app.auth import reserve_login
+        keys = {reserve_login(name)[1][0] for name in ("ivanov", "CORP\\Ivanov", "ivanov@corp.test")}
+    assert len(keys) == 1

@@ -84,13 +84,16 @@ def scheduled_status(update):
 
 def scheduled_update(busy):
     """Returns True when the nightly update should start now. Records why it waits or was skipped."""
+    if (STATE / "control" / "operator-disabled").exists():
+        return False
     enabled, hour, minute, zone, note = schedule()
     now, last, upcoming = slots(hour, minute, zone)
     slot = last.isoformat(timespec="minutes")
     current = scheduled_status({"enabled": enabled, "next": upcoming.isoformat(timespec="minutes")})
     if not enabled or current.get("slot") == slot and current.get("state") in ("running", "done", "error", "skipped"):
         return False
-    if now - last >= WINDOW:
+    # timestamps, not wall clock: the window keeps its length on a daylight saving night
+    if now.timestamp() - last.timestamp() >= WINDOW.total_seconds():
         if current.get("slot") == slot and current.get("state") == "waiting":
             scheduled_status({"state": "skipped", "time": int(time.time()),
                               "message": "Обновление отложено до следующей ночи: задачи не завершились за два часа."})

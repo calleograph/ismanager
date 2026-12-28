@@ -121,7 +121,10 @@ def main():
     with path.open("a+b") as lock, folder_watch.connect(os.getenv("DATABASE") or data / "ismanager.sqlite3") as db:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with db:
-            db.execute("UPDATE meeting_outputs SET state='queued',due=0 WHERE state='running'")
+            # attempts grows with every claim: a job that keeps killing the process ends up failed
+            db.execute("""UPDATE meeting_outputs SET state=CASE WHEN attempts<4 THEN 'queued' ELSE 'failed' END,
+                          error=CASE WHEN attempts<4 THEN error ELSE 'Формирование повторно прервалось. Проверьте журнал сервиса и повторите.' END,
+                          due=0 WHERE state='running'""")
         while True:
             try:
                 if not work(db, secret):

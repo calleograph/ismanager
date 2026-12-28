@@ -350,6 +350,7 @@ _QUOTED = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|«[^»]*»''')
 _REDACTED = "[секрет удалён]"
 _BLOCK = re.compile(r"\s*(?:([|>][+-]?\d?)\s*)?")
 _NUMBER = re.compile(r"\d+(?=\s*[,}])")
+_QUERY_END = re.compile(r"""[\s&#"'<>]""")
 _DELIMITER = re.compile(r"""\t|[;&,](?=\s*["']?[\w.-]{1,64}["']?\s*[:=])""")
 _BLANK = re.compile(r"\s*")
 
@@ -380,6 +381,10 @@ def explicit_fields(text):
                         end = stop
                     break
                 end = stop
+        elif match.start() and text[match.start() - 1] in "?&" and not text.startswith(_REDACTED, start):
+            # a query parameter ends with the address, not with the line
+            stop = _QUERY_END.search(text, start, end)
+            end = stop.start() if stop else end
         elif text[start] in ('"', "'", '«') and (quoted := _QUOTED.match(text, start)):
             start, end = start + 1, quoted.end() - 1
         elif text.startswith(_REDACTED, start):

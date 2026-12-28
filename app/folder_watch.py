@@ -312,14 +312,10 @@ def scratch_path(data_dir, kind):
 def recover(db, data_dir, *, kind="transcription"):
     scratch_path(data_dir, kind).unlink(missing_ok=True)
     with db:
-        if kind == "redaction":
-            db.execute("""UPDATE watch_files SET state=CASE WHEN recoveries=0 THEN 'queued' ELSE 'failed' END,
-                          error=CASE WHEN recoveries=0 THEN '' ELSE 'Обработка документа повторно прервалась. Проверьте журнал сервиса и повторите.' END,
-                          recoveries=recoveries+1,retry_at=0,updated=unixepoch() WHERE state='running'
-                          AND rule_id IN (SELECT id FROM watch_rules WHERE kind='redaction')""")
-        else:
-            db.execute("""UPDATE watch_files SET state='queued',retry_at=0 WHERE state='running'
-                          AND rule_id IN (SELECT id FROM watch_rules WHERE kind='transcription')""")
+        db.execute("""UPDATE watch_files SET state=CASE WHEN recoveries=0 THEN 'queued' ELSE 'failed' END,
+                      error=CASE WHEN recoveries=0 THEN '' ELSE 'Обработка повторно прервалась. Проверьте журнал сервиса и повторите.' END,
+                      recoveries=recoveries+1,retry_at=0,updated=unixepoch() WHERE state='running'
+                      AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""", (kind,))
 
 
 def stat_or_none(store, name):

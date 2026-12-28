@@ -63,12 +63,14 @@ URL_USER = re.compile(r"\b[a-z][a-z0-9+.-]{1,20}://(?P<v>[^\s/:@]{1,64}):[^\s/@]
 USER_PATH = re.compile(r"(?i)(?<![\w])[A-Z]:\\(?:Users|Documents and Settings)\\[^\s\\]+(?:\\[^\s\\<>\"'|]+)*|(?<![\w/~.])/(?:home|Users)/[^\s/]+(?:/[^\s<>\"'|]+)*")
 SID = re.compile(r"\bS-1-5-21(?:-\d{1,10}){3,4}\b")
 HOST_TOKEN = re.compile(r"(?<![\w.@/\\-])[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+){1,5}\$?(?![\w@-]|\.\w)")
+_NOT_LOGIN = frozenset("and are can cannot could did does has have is may must not the was were who will would with should".split())
 PHONE_INTL = re.compile(r"(?<![\w+])\+(?:[1-689]\d{0,2})(?:[\s.-]?\(?\d{1,4}\)?){2,5}(?![\w])")
-PHONE = re.compile(r"(?<![\w+])(?:\+7|8|\+\d{1,3})[\s(.-]{0,2}\d{3}[\s).-]{0,2}\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)|(?<![\w/.-])\d{3}-\d{2}-\d{2}(?![\w-])")
+PHONE = re.compile(r"(?<![\w+])(?:\+7|8|7(?=[\s(-])|\+\d{1,3})[\s(.-]{0,2}\d{3}[\s).-]{0,2}\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)|(?<![\w/.-])\d{3}-\d{2}-\d{2}(?![\w-])")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?!\d|\.\d)")
 IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/\d{1,3})?(?![\w:])")      # проверяется ipaddress: «10:30:00» не адрес
 MAC = re.compile(r"(?<![\w:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![\w:-])")
-URL = re.compile(r"\b(?:https?|ftp|smb|ldaps?|ssh|rdp)://[^\s<>\"'«»]+", re.I)
+# the secret marker inside a query string is part of the address, its space must not cut the URL in half
+URL = re.compile(r"\b(?:https?|ftp|smb|ldaps?|ssh|rdp)://(?:\[секрет удалён\]|[^\s<>\"'«»])+", re.I)
 UNC = re.compile(r"\\\\[A-Za-z0-9._$-]+(?:\\[^\s\\<>\"'«»]+)+")
 FQDN = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{1,62}(?![\w-]|\.[A-Za-z0-9])")
 WIN_ACCOUNT = re.compile(r"(?<![\w\\])[A-Za-z][A-Za-z0-9-]{1,15}\\[A-Za-z0-9._-]{2,64}\$?(?![\w\\])")
@@ -237,7 +239,8 @@ def find_structured(text: str, *, internal_domains: Iterable[str] = (), public_d
     for m in matches("login", WIN_ACCOUNT):
         add(m.start(), m.end(), "login", "domain_account")
     for m in matches("login", LOGIN_CTX):
-        add(*_v(m), "login", "login_context")
+        if m.group("v").lower() not in _NOT_LOGIN:                  # «user cannot open», «username does not exist»
+            add(*_v(m), "login", "login_context")
     for m in matches("host", HOST_CTX):
         add(*_v(m), "host", "host_context")
     for m in matches("id_number", INN_CTX):
