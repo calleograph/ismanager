@@ -21,14 +21,14 @@ jobs:
       pages: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
       - run: cp wiki/Home.md wiki/index.md
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./wiki
           destination: ./_site
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
   deploy:
@@ -43,4 +43,4 @@ jobs:
     steps:
       - name: Publish Wiki
         id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

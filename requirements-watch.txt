@@ -1,2 +1,2 @@
-cryptography==50.0.2
-smbprotocol==1.17.0
+cryptography==51.0.1
+smbprotocol==1.18.0

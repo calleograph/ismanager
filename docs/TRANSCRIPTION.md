@@ -16,7 +16,7 @@
 
 ## Обработка и хранение
 
-Образ из `Dockerfile.worker` содержит FFmpeg, CPU-версию PyTorch, Silero VAD с локальной моделью ONNX и пакет GigaAM. Поток распознавания использует монофонический PCM 16 кГц и сегментацию Silero по паузам. Версия GigaAM закреплена на ревизии `7447938d791c4f3e643386ee22c33777004293a5`. Для загружаемых файлов IS Manager использует собственную постоянную очередь. Один worker загружает веса один раз и обрабатывает записи по порядку. Чтение аудио потоковое. Для файлов VAD передаёт GigaAM фрагменты речи продолжительностью до 12 секунд и сохраняет контекст между блоками.
+Образ из `Dockerfile.worker` содержит FFmpeg, CPU-версию PyTorch, Silero VAD с локальной моделью ONNX и пакет GigaAM. Поток распознавания использует монофонический PCM 16 кГц и сегментацию Silero по паузам. Версия GigaAM закреплена на ревизии `323ca6982c2238f9a7dd728e769dce09e1bcb908`. Для загружаемых файлов IS Manager использует собственную постоянную очередь. Один worker загружает веса один раз и обрабатывает записи по порядку. Чтение аудио потоковое. Для файлов VAD передаёт GigaAM фрагменты речи продолжительностью до 12 секунд и сохраняет контекст между блоками.
 
 По умолчанию PyTorch использует до четырёх потоков в пределах числа доступных ядер и лимита CPU контейнера. На общем сервере можно ограничить обработчик через `ASR_THREADS=2` в `.env`. После изменения выполните `docker compose up -d --no-deps --no-build worker` в каталоге установки. Фактическое число потоков отображается в **Система → Состояние → Технические характеристики**. [Условия и результаты замера](PERFORMANCE_AUDIT.md)
 
@@ -121,7 +121,7 @@ services:
 
 ## Поставщики и лицензии
 
-- Пакет GigaAM и карточка весов GigaAM v3 указывают MIT. Веса загружаются во время установки и хранятся отдельно от кода IS Manager. [Код и лицензия GigaAM](https://github.com/salute-developers/GigaAM/tree/7447938d791c4f3e643386ee22c33777004293a5), [карточка модели](https://huggingface.co/ai-sage/GigaAM-v3)
+- Пакет GigaAM и карточка весов GigaAM v3 указывают MIT. Веса загружаются во время установки и хранятся отдельно от кода IS Manager. [Код и лицензия GigaAM](https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908), [карточка модели](https://huggingface.co/ai-sage/GigaAM-v3)
 - Silero VAD и модель для определения речи распространяются по MIT. [Silero VAD](https://github.com/snakers4/silero-vad)
 - PyTorch и TorchAudio распространяются по BSD с уведомлениями о сторонних компонентах. ONNX Runtime использует MIT. Образ сохраняет лицензионные файлы установленных пакетов. [PyTorch](https://github.com/pytorch/pytorch/blob/main/LICENSE), [TorchAudio](https://github.com/pytorch/audio/blob/main/LICENSE), [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
 - IS Manager запускает FFmpeg и ffprobe как системные программы из Debian. Условия зависят от состава сборки FFmpeg, распространяемый Debian пакет включает лицензии зависимостей в `/usr/share/doc`. [FFmpeg Legal](https://ffmpeg.org/legal.html)

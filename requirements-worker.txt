@@ -1,3 +1,3 @@
-gigaam @ https://codeload.github.com/salute-developers/GigaAM/zip/7447938d791c4f3e643386ee22c33777004293a5
-silero-vad==6.2.3
+gigaam @ https://codeload.github.com/salute-developers/GigaAM/zip/323ca6982c2238f9a7dd728e769dce09e1bcb908
+silero-vad==6.3
 -r requirements-watch.txt

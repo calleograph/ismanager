@@ -54,7 +54,7 @@ class PasswordTests(unittest.TestCase):
 
 class TextTests(unittest.TestCase):
     def test_rules_and_package_roundtrip(self):
-        self.assertEqual(len(rules()), 240)
+        self.assertEqual(len(rules()), 241)
         from openpyxl import load_workbook
         for ext in ("docx", "odt", "xlsx", "ods"):
             with patch("openpyxl.worksheet._writer.create_temporary_file", side_effect=AssertionError("Пишет на диск")):

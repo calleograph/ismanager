@@ -7,7 +7,7 @@ Apache License 2.0 распространяется на исходный код
 | MFA Gate | Apache-2.0, адаптированные элементы LDAP, тестового стенда и темы |
 | Flask, Werkzeug, Jinja, Click | BSD-3-Clause, серверный интерфейс |
 | Gunicorn | MIT, сервер WSGI |
-| smbprotocol и pyspnego | Клиент SMB2/3 и аутентификация доменной учётной записи, MIT. [smbprotocol](https://pypi.org/project/smbprotocol/1.17.0/) · [pyspnego](https://github.com/jborean93/pyspnego) |
+| smbprotocol и pyspnego | Клиент SMB2/3 и аутентификация доменной учётной записи, MIT. [smbprotocol](https://pypi.org/project/smbprotocol/1.18.0/) · [pyspnego](https://github.com/jborean93/pyspnego) |
 | ldap3 | LGPL-3.0, отдельная установленная библиотека LDAP |
 | cryptography | Apache-2.0 или BSD-3-Clause, шифрование секретов и сертификаты |
 | PyOTP | MIT, TOTP |
@@ -16,7 +16,7 @@ Apache License 2.0 распространяется на исходный код
 | Slovnet, Navec, Natasha, Razdel | MIT, локальное распознавание именованных сущностей |
 | pymorphy3 и русские словари OpenCorpora | Код библиотеки MIT, данные словаря CC BY-SA 3.0, морфология |
 | FFmpeg, Poppler, Tesseract, Antiword, Catdoc | Системные пакеты Debian с собственными лицензиями в образе, используются через отдельные процессы |
-| python-calamine, striprtf, chardet, olefile | Чтение бинарных книг Excel, RTF и определение кодировки. [python-calamine · MIT](https://pypi.org/project/python-calamine/0.9.1/) · [striprtf · BSD-3-Clause](https://pypi.org/project/striprtf/0.0.35/) · [chardet · 0BSD](https://pypi.org/project/chardet/7.7.0/) · [olefile и лицензия](https://pypi.org/project/olefile/0.47/) |
+| python-calamine, striprtf, chardet, olefile | Чтение бинарных книг Excel, RTF и определение кодировки. [python-calamine · MIT](https://pypi.org/project/python-calamine/0.11.0/) · [striprtf · BSD-3-Clause](https://pypi.org/project/striprtf/0.0.35/) · [chardet · 0BSD](https://pypi.org/project/chardet/7.8.0/) · [olefile и лицензия](https://pypi.org/project/olefile/0.47/) |
 | python-docx, openpyxl, Pillow, defusedxml | Обработка документов и изображений. Пакеты установлены со своими файлами лицензий |
 | GigaAM v3, Silero VAD, PyTorch, TorchAudio, ONNX Runtime | Зависимости выделенного обработчика речи. Веса GigaAM загружаются отдельно от исходников |
 
