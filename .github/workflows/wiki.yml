@@ -5,6 +5,7 @@ on:
     paths:
       - 'wiki/**'
       - '.github/workflows/wiki.yml'
+      - 'scripts/render_wiki.sh'
   workflow_dispatch:
 
 permissions:
@@ -44,3 +45,23 @@ jobs:
       - name: Publish Wiki
         id: deploy
         uses: actions/deploy-pages@v5
+  # The GitHub Wiki is a separate repository; mirror the articles there on every change.
+  mirror:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Update GitHub Wiki
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/calleograph/ismanager.wiki.git" "$RUNNER_TEMP/wiki"
+          url=$(git -C "$RUNNER_TEMP/wiki" remote get-url origin)
+          git -C "$RUNNER_TEMP/wiki" remote set-url origin https://github.com/calleograph/ismanager.wiki.git
+          bash scripts/render_wiki.sh "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Wiki из $GITHUB_SHA"
+          git push -q "$url" HEAD
