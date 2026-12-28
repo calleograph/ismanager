@@ -1,7 +1,7 @@
 .admin-space{--admin-gap:clamp(10px,1.3vw,17px);min-width:0}
 .admin-nav,.admin-pages,.admin-links,.admin-head,.admin-save,.admin-filter{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .admin-nav{gap:4px;margin:0 0 18px;border-bottom:1px solid var(--line);padding:0 0 8px}
-.admin-nav a{border-radius:7px;color:var(--muted);padding:6px 10px;font-size:.86rem;font-weight:600;text-decoration:none}
+.admin-nav a{border-radius:var(--r-sm);color:var(--muted);padding:6px 10px;font-size:.86rem;font-weight:600;text-decoration:none}
 .admin-nav a[aria-current],.admin-nav a:hover{color:var(--accent);background:var(--tint)}
 .admin-space h1{font-size:clamp(25px,3vw,38px);margin:0 0 14px}
 .admin-head{justify-content:space-between;margin:0 0 13px}.admin-head h1,.admin-space .panel .row h2{margin:0}
@@ -19,11 +19,12 @@
 .admin-links{gap:6px 18px;margin-top:6px}
 .admin-space .admin-disclosure{margin-top:0}.admin-space .admin-disclosure>summary{margin:0}.admin-space .admin-disclosure[open]>summary{margin-bottom:14px}
 .admin-space .admin-disclosure>summary:focus-visible{outline:3px solid var(--accent)}
-.admin-save{position:sticky;bottom:6px;z-index:2;justify-content:space-between;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow);border-radius:12px;padding:7px 10px;margin-bottom:var(--admin-gap)}
+.admin-save{position:sticky;bottom:6px;z-index:2;justify-content:space-between;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow);border-radius:var(--r-md);padding:7px 10px;margin-bottom:var(--admin-gap)}
 .admin-editor .form-grid{gap:7px 16px}.admin-editor .form-grid>label{margin:0 0 6px}
 .admin-space .principal-results{max-height:15rem;overflow-y:auto}
 .admin-pages{margin-top:14px;justify-content:space-between}.admin-pages span{color:var(--muted)}
 .admin-filter{margin:10px 0 16px;align-items:flex-end}.admin-filter>label{margin:0;flex:1 1 170px}
+.admin-filter>label.admin-check{flex:none;display:flex;align-items:center;gap:6px;min-height:40px;font-weight:450}.admin-filter>label.admin-kind{flex:0 1 220px}
 .admin-filter-account{display:block;margin:7px 0}
 .admin-space .user-events{display:inline-flex;padding:4px 0}
 .admin-space td form+form{margin-top:4px}

@@ -1,4 +1,16 @@
-.workspace-heading { margin-bottom: 24px }
+.workspace-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-6); margin-bottom: var(--space-6) }
+.rkn-pill { min-height: 40px; padding: 8px 16px; border-radius: 99px; color: var(--accent); background: var(--surface); border-color: var(--line); box-shadow: var(--shadow) }
+.rkn-pill .icon { width: 17px; height: 17px }
+.rkn-note { width: min(760px, calc(100vw - 24px)); max-height: min(86dvh, 900px); padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 24px 64px -24px #0b1a3380 }
+.rkn-note:popover-open { display: flex; flex-direction: column }
+.rkn-note::backdrop { background: #0b1a3399 }
+.rkn-note header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--line) }
+.rkn-note h2 { margin: 0 0 var(--space-1) }
+.rkn-note header p { margin: 0; color: var(--muted) }
+.rkn-note header button { flex: none; width: 40px; height: 40px; padding: 8px }
+.rkn-body { overflow: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-6) var(--space-6); max-width: 76ch; line-height: 1.6 }
+.rkn-body h3 { margin: var(--space-6) 0 var(--space-2); font-size: 1.07rem }
+body:has(.rkn-note:popover-open) { overflow: hidden }
 .workspace-heading h1 { margin-bottom: 5px; font-size: clamp(32px,3.1vw,44px) }
 .workspace-heading p, .document-tool p, .empty-materials p, .workspace-note { color: var(--muted) }
 .workspace-heading p, .document-tool p, .empty-materials p { margin: 0 }
@@ -19,7 +31,7 @@
 }
 .record-tool h2 { font-size: clamp(26px,2.4vw,35px); margin: 0 0 3px }
 .record-tool p { margin: 0; color: #d5e6ff; font-size: 1rem }
-.record-action { display: inline-flex; align-items: center; gap: 12px; margin-top: auto; padding: 8px 12px; border-radius: 7px; background: #eff6ff; color: #153565; font-weight: 680; font-size: .9rem }
+.record-action { display: inline-flex; align-items: center; gap: 12px; margin-top: auto; padding: 8px 12px; border-radius: var(--r-sm); background: #eff6ff; color: #153565; font-weight: 680; font-size: .9rem }
 .record-action .icon { width: 15px; height: 15px }
 .document-tools { border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; background: var(--glass); box-shadow: var(--shadow) }
 .document-tool { display: grid; grid-template-columns: 42px minmax(0,1fr) 18px; align-items: center; gap: 16px; min-height: 92px; padding: 14px 20px; color: var(--text); text-decoration: none; transition: background-color var(--motion) }
@@ -27,11 +39,13 @@
 .document-tool h2 { margin: 0 0 3px; font-size: 19px }
 .document-tool p { font-size: .9rem; line-height: 1.4; max-width: 52ch }
 .document-tool>.icon, .material-list li a>.icon:last-child { color: var(--muted); width: 16px; transition: transform var(--motion) }
-.tool-symbol { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 11px; background: var(--soft); color: var(--text) }
+.tool-symbol { width: 42px; height: 42px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--soft); color: var(--text) }
 .redaction .tool-symbol { background: #e1efe9; color: #285e53 }
 .passwords .tool-symbol { background: #f2eadd; color: #775527 }
 .threats .tool-symbol { background: #e7eaf6; color: #495e8b }
-[data-theme=dark] .tool-symbol { background: var(--soft); color: var(--accent) }
+[data-theme=dark] .redaction .tool-symbol { background: #1f3b34; color: #a5ddca }
+[data-theme=dark] .passwords .tool-symbol { background: #3d3324; color: #e8cd9f }
+[data-theme=dark] .threats .tool-symbol { background: #2c3452; color: #bfcaf0 }
 .document-tool:focus-visible { outline-offset: -4px }
 @media (hover:hover) {
   .record-tool:hover::after { transform: translateX(4px) }
@@ -39,7 +53,7 @@
   .document-tool:hover>.icon, .material-list li a:hover>.icon:last-child { transform: translateX(2px) }
 }
 .material-list { margin-top: var(--space-8) }
-.material-list h2 { font-size: 21px; margin: 0 0 12px }
+.material-list h2 { font-size: 22px; margin: 0 0 var(--space-3) }
 .material-list ul { list-style: none; padding: 0; margin: 0 }
 .material-list li a, .empty-materials { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-block-end: 1px solid var(--line) }
 .material-list li:first-child a, .empty-materials { border-block-start: 1px solid var(--line) }
@@ -53,15 +67,16 @@
 .workspace-note { display: flex; align-items: baseline; gap: 7px; margin-top: var(--space-4) }
 .workspace-note .icon { width: 14px; height: 14px; align-self: flex-start; margin-top: 3px }
 @media (max-width:760px) {
-  .workspace-heading { margin-bottom: 16px }.workspace-heading h1 { font-size: 30px }
+  .workspace-heading { margin-bottom: var(--space-4) }.workspace-heading h1 { font-size: 30px }
   .workspace-heading p { font-size: .9rem }
   .workspace-tools { grid-template-columns: 1fr; gap: 12px }
+  .rkn-note header, .rkn-body { padding-inline: var(--space-4) }
   .record-tool { min-height: 168px; padding: 16px 20px }
-  .record-tool::after { left: 49%; bottom: 4%; height: 52% }
+  .record-tool::after { left: 0; bottom: 2%; height: 34% }
   .document-tool { min-height: 74px; grid-template-columns: 34px minmax(0,1fr) 14px; padding: 10px 12px; gap: 10px }
   .tool-symbol { width: 34px; height: 36px; border-radius: 8px }
   .document-tool h2 { font-size: 17px }.document-tool p { font-size: .84rem }
-  .material-list { margin-top: 22px }.material-list h2 { font-size: 19px }
+  .material-list { margin-top: var(--space-6) }.material-list h2 { font-size: 19px }
   .material-list li a { display: grid; grid-template-columns: 18px minmax(0,1fr) 16px; gap: 2px 9px; padding: 9px 0 }
   .material-list li a>.icon { grid-row: 1 / 4 }.material-list li a>.icon:last-child { grid-column: 3 }
   .material-list small, .material-list time { grid-column: 2; margin: 0 }

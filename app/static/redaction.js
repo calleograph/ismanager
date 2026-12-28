@@ -177,6 +177,10 @@ redactionForm.addEventListener('input', clearError);
 function showFileActions() {
   redactionForm.querySelector('.redact-settings').hidden = fileField.files.length > 1;
   redactionForm.querySelector('[data-batch-policy]').hidden = fileField.files.length < 2;
+  const count = fileField.files.length;
+  const many = count % 10 === 1 && count % 100 !== 11 ? 'файл'
+    : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'файла' : 'файлов';
+  submitRedaction.textContent = count > 1 ? 'Обезличить ' + count + ' ' + many : 'Обезличить';
 }
 
 fileField.addEventListener('change', showFileActions);

@@ -32,7 +32,20 @@
   .redact-or::before,.redact-or::after{content:"";flex:1;height:1px;background:var(--line)}
   .redact-result textarea{max-height:35vh}
 }
-@media(max-width:480px){.redact-batch th:first-child{width:20%}.redact-batch th:nth-child(2){width:47%}}
-.redact-workspace input::file-selector-button,.redact-batch input::file-selector-button{font:inherit;font-weight:600;color:var(--accent);background:var(--tint);border:1px solid var(--line);border-radius:6px;margin-inline-end:8px;padding:4px 9px;cursor:pointer}
+.redact-summary{margin-block:8px 12px}
+.redact-batch [data-ordinal] small{display:block}
+.redact-batch .file-name{font-weight:600}
+.redact-batch .state>span{display:inline-block;padding:1px 10px;border-radius:99px;background:var(--soft);font-weight:600;font-size:.85rem}
+.redact-batch .state-done>span,.redact-batch .state-downloaded>span{background:var(--ok-bg);color:var(--ok)}
+.redact-batch .state-failed>span{background:var(--error-bg);color:var(--error)}
+.redact-batch .state-running>span,.redact-batch .state-queued>span{background:var(--tint);color:var(--accent)}
+.batch-add>summary{padding-block:8px}
+@media(max-width:600px){
+  .redact-batch table,.redact-batch tbody,.redact-batch tr,.redact-batch td{display:block;width:100%}
+  .redact-batch thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .redact-batch tr{padding:10px 0;border-bottom:1px solid var(--line)}
+  .redact-batch td{border:0;padding:2px 0}
+}
+.redact-workspace input::file-selector-button,.redact-batch input::file-selector-button{font:inherit;font-weight:600;color:var(--accent);background:var(--tint);border:1px solid var(--line);border-radius:var(--r-sm);margin-inline-end:8px;padding:4px 9px;cursor:pointer}
 
 .batch-add>summary{font:700 1.04rem Manrope,Inter,sans-serif}

@@ -157,7 +157,7 @@
     if (breakdown) {
       const mode = fields.mode.value;
       const source = {custom:'Ваши слова', dictionary:'Из словаря', story:'История'}[mode];
-      hint.textContent = source + ' · ' + breakdown.wordsRu.join(' + ') + ' · ' + item.password.length + ' зн.';
+      hint.textContent = source + ' · ' + breakdown.wordsRu.join(' + ') + ' · ' + item.password.length + '\u00a0зн.';
       const at = breakdown.structure.indexOf('I');
       const position = at === 0 ? 'в начале' : at === breakdown.fragments.length ? 'в конце' : 'между словами';
       const salt = document.createElement('span');
@@ -167,7 +167,7 @@
       rows.push(['Слова', breakdown.wordsRu.join(' + ')], ['В пароле', breakdown.fragments.join(' + ')],
         ['Случайная вставка', breakdown.insert + ' — ' + position]);
     } else {
-      hint.textContent = 'Случайный набор · ' + item.password.length + ' зн.';
+      hint.textContent = 'Случайный набор · ' + item.password.length + '\u00a0зн.';
       const groups = [[/[A-Z]/,'заглавные'], [/[a-z]/,'строчные'], [/[0-9]/,'цифры'], [/[^a-zA-Z0-9]/,'спецсимволы']];
       rows.push(['Длина', String(item.password.length)], ['Состав', groups.filter(([regex]) => regex.test(item.password)).map(([,name]) => name).join(', ')]);
     }

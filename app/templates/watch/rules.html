@@ -10,7 +10,7 @@
     <a class="btn secondary" href="{{ url_for('admin.storage') }}">Ресурсы хранения</a>
   </div>
   <form class="admin-filter" method="get"><label>Поиск правил<input type="search" name="q" value="{{ query }}" placeholder="Название или входная папка" maxlength="256"></label>
-  <label>Назначение<select name="kind"><option value="">Все</option>{% for key,title in kinds.items() %}<option value="{{ key }}" {% if key==kind %}selected{% endif %}>{{ title }}</option>{% endfor %}</select></label><button>Найти</button>
+  <label class="admin-kind">Назначение<select name="kind"><option value="">Все</option>{% for key,title in kinds.items() %}<option value="{{ key }}" {% if key==kind %}selected{% endif %}>{{ title }}</option>{% endfor %}</select></label><button>Найти</button>
   {% if query or kind %}<a href="{{ url_for('admin.watches') }}">Сбросить</a>{% endif %}</form>
   {% if rules %}
   <table class="admin-records"><thead><tr><th>Правило</th><th>Назначение</th><th>Входная папка</th><th>Последний обход, UTC</th><th>В работе</th><th>Ошибки</th></tr></thead>

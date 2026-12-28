@@ -2,9 +2,13 @@
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">{% endblock %}
 {% block content %}
 <header class="workspace-heading">
-  <h1>Рабочее пространство</h1>
-  <p>Инструменты информационной безопасности</p>
+  <div>
+    <h1>Рабочее пространство</h1>
+    <p>Инструменты информационной безопасности</p>
+  </div>
+  <button type="button" class="rkn-pill" popovertarget="rkn-note">{{ icon('info') }} РКН № 140</button>
 </header>
+{% include "rkn_note.html" %}
 <div class="workspace-tools">
   <a class="record-tool" href="{{ url_for('transcription.index') }}">
     <h2>Транскрибация</h2>

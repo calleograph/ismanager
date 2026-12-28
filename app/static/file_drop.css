@@ -4,7 +4,7 @@
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
 }
 .file-invitation {
-  min-height: 84px; border: 1px dashed var(--field-line); border-radius: 9px;
+  min-height: 84px; border: 1px dashed var(--field-line); border-radius: var(--r-md);
   display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; justify-content: center;
   align-content: center; padding: 12px; color: var(--accent);
   background: color-mix(in srgb, var(--tint) 44%, var(--surface));
@@ -19,12 +19,15 @@
 .file-selection { margin-block: 8px; font-size: .91rem; font-variant-numeric: tabular-nums }
 .file-selection>div, .file-selection li { display: flex; align-items: center; gap: 8px }
 .file-selection>div { color: var(--muted); justify-content: space-between; flex-wrap: wrap }
-.file-selection button { padding: 4px 8px; font-size: .86rem; color: var(--accent); border: 0; min-height: 32px }
-.file-selection ul { list-style: none; padding: 0; margin: 0; max-height: 10.5rem; overflow: auto }
-.file-selection li { border-top: 1px solid var(--line); padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 39px }
+.file-selection button { padding: 4px 8px; font-size: .86rem; color: var(--accent); border: 0; min-height: 40px }
+.file-selection ul { list-style: none; padding: 0; margin: 0; max-height: 20rem; overflow: auto }
+.file-selection li { border-top: 1px solid var(--line); padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 47px }
 .file-selection li span { flex: 1; min-width: 0; overflow-wrap: anywhere }
-.file-selection li button { font: 20px/1 Inter,sans-serif; min-width: 32px; color: var(--muted) }
+.file-selection li button { font: 20px/1 Inter,sans-serif; min-width: 40px; color: var(--muted) }
 .file-selection li button:focus-visible { outline-offset: -3px }
+.file-picker-many .file-invitation { min-height: 128px; flex-direction: column; border-width: 2px; text-align: center }
+.file-picker-many .file-invitation .icon { width: 28px; height: 28px }
+.file-picker-many .file-invitation span:nth-child(2) { font-weight: 700; font-size: 1.05rem }
 @media (hover:hover) {
   .file-zone input:not(:disabled):hover + .file-invitation { background: var(--tint); border-color: var(--accent) }
   .file-zone input:not(:disabled):hover + .file-invitation .icon { transform: translateY(-2px) rotate(180deg) }

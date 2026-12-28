@@ -17,13 +17,13 @@
   <details><summary>Поддерживаемые форматы</summary><p>{{ formats|join(', ')|upper }}</p></details>
 </details>
 {% endif %}
+{% include "redaction/batch_results.html" %}
+<p id="batch-state-message" class="muted" role="status"></p>
 <form method="post" action="{{ url_for('redaction.delete_batch',batch_id=batch.id) }}" id="batch-session"
       data-batch-id="{{ batch.id }}" data-keepalive="{{ url_for('redaction.batch_keepalive',batch_id=batch.id) }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <button class="secondary" type="submit">Завершить и удалить данные</button>
   <p role="alert"></p>
 </form>
-{% include "redaction/batch_results.html" %}
-<p id="batch-state-message" class="muted" role="status"></p>
 {% endblock %}
 {% block scripts %}<script defer src="{{ url_for('static',filename='redaction_batch.js') }}"></script>{% if not batch.single_file %}<script defer src="{{ url_for('static',filename='file_drop.js') }}"></script>{% endif %}{% endblock %}

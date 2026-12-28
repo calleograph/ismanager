@@ -129,6 +129,21 @@ def check_file_drop(browser, origin):
         expect(page.get_by_role("heading", name="record.wav", level=1)).to_be_visible()
 
 
+def check_rkn_note(browser, origin):
+    with browser.new_context(java_script_enabled=False, viewport=dict(width=390, height=844)) as context:
+        page = context.new_page()
+        page.goto(origin + "/")
+        note = page.get_by_role("dialog")
+        expect(note).to_be_hidden()
+        page.get_by_role("button", name="РКН № 140").click()
+        expect(note).to_contain_text("12. Рассматривать сервис как технический инструмент процесса")
+        page.get_by_role("button", name="Закрыть").click()
+        expect(note).to_be_hidden()
+        page.get_by_role("button", name="РКН № 140").click()
+        page.keyboard.press("Escape")
+        expect(note).to_be_hidden()
+
+
 def check_redaction_upload(browser, origin):
     for javascript in (True, False):
         with browser.new_context(java_script_enabled=javascript) as context:
@@ -192,7 +207,8 @@ def check_redaction_upload(browser, origin):
             results = page.locator("#batch-results")
             expect(results).to_contain_text("Всего 2")
             if javascript:
-                expect(results).not_to_contain_text("first.txt")
+                expect(results).to_contain_text("first.txt")
+                assert "first.txt" not in context.request.get(page.url).text()
                 assert attempts == [first["buffer"], second["buffer"], second["buffer"]]
             else:
                 expect(results).not_to_contain_text("first.txt")
@@ -352,7 +368,7 @@ def check_results(app, page, origin):
         dict(name="sample.txt", mimeType="text/plain", buffer=b"Test"),
         dict(name="other.txt", mimeType="text/plain", buffer=b"Second test"),
     ])
-    page.get_by_role("button", name="Обезличить", exact=True).click()
+    page.get_by_role("button", name="Обезличить 2 файла", exact=True).click()
     expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
     batch_url = page.url
     navigations.clear()
@@ -398,6 +414,7 @@ def run(directory):
         origin = f"http://127.0.0.1:{server.server_port}"
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or None)
+            check_rkn_note(browser, origin)
             check_redaction_upload(browser, origin)
             check_file_drop(browser, origin)
             context = browser.new_context()

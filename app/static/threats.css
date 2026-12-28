@@ -12,13 +12,13 @@
 .threat-list-link{display:block;margin:10px 8px;font-size:.84rem}
 .threat-body{min-width:0}
 .threat-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 10px;margin:0 0 14px}
-.threat-heading h1{margin:2px 0 0;font-size:clamp(24px,3vw,36px)}
+.threat-heading h1{margin:2px 0 0;font-size:var(--fs-h1)}
 .threat-heading>span{font-weight:650;font-variant-numeric:tabular-nums;font-size:.85rem;color:var(--accent);background:var(--tint);border-radius:20px;padding:3px 10px}
 .threat-heading progress{flex:0 0 100%;width:100%;height:3px;margin-top:6px;accent-color:var(--accent)}
-.threat-card{background:var(--glass);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);margin:0 0 12px;padding:clamp(13px,1.7vw,20px)}
+.threat-card{background:var(--glass);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin:0 0 12px;padding:var(--panel-pad)}
 .threat-card h2,.threat-card legend{font:730 1.1rem/1.35 Manrope,Inter,sans-serif;letter-spacing:-.02em;color:var(--text);margin:0}
 fieldset.threat-card{position:relative;padding-top:2.8rem}
-fieldset.threat-card>legend{position:absolute;top:1rem;left:clamp(13px,1.7vw,20px);padding:0}
+fieldset.threat-card>legend{position:absolute;top:1rem;left:var(--panel-pad);padding:0}
 .threat-card p{font-size:.91rem;color:var(--muted);margin:6px 0 10px}
 .threat-card p:last-child{margin-bottom:0}
 .threat-card>label:not(.threat-option){display:block;margin:0 0 12px}
@@ -30,15 +30,15 @@ fieldset.threat-card>legend{position:absolute;top:1rem;left:clamp(13px,1.7vw,20p
 .threat-upload:focus-within{outline:3px solid var(--accent);outline-offset:2px}
 .threat-option{display:flex;align-items:baseline;gap:7px;margin:.46rem 0}
 .threat-option input{flex-shrink:0}.threat-option small{display:block}
-.threat-actions{position:sticky;bottom:8px;z-index:1;padding:8px 10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow)}
+.threat-actions{position:sticky;bottom:8px;z-index:1;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);box-shadow:var(--shadow)}
 .threat-actions [value=next]{margin-left:auto}
 .threat-workspace .icon{width:16px;height:16px}
 .threat-service{font-size:.85rem;padding:0 4px}
 .threats-form details{padding-block:.4rem}
 .threat-choice{padding:.4rem 0;display:block}
 .threat-recent{margin-top:24px}
-@media(max-width:760px){.threat-workspace{grid-template-columns:1fr;gap:10px}.threat-sidebar{position:static}.threat-nav.panel{padding:8px}.threat-nav ol{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}.threat-list-link{margin:4px 8px}.threat-excel .btn{max-width:100%;text-align:center}.threat-heading h1{font-size:25px}.threat-actions{bottom:2px}}
-.threat-summary{margin:12px 0;background:var(--tint);border-radius:12px;padding:11px}
+@media(max-width:760px){.threat-workspace{grid-template-columns:1fr;gap:10px}.threat-sidebar{position:static}.threat-nav.panel{padding:8px}.threat-nav ol{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}.threat-list-link{margin:4px 8px}.threat-excel .btn{max-width:100%;text-align:center}.threat-heading h1{font-size:25px}.threat-actions{bottom:max(2px,env(safe-area-inset-bottom))}.threat-excel .btn,.threat-excel button,.threat-actions button{min-height:40px}}
+.threat-summary{margin:12px 0;background:var(--tint);border-radius:var(--r-md);padding:11px}
 .threat-summary h2{font-size:.85rem;margin:0}.threat-summary p{font-size:.84rem;margin:4px 0 0}
 
 .threat-workspace select[aria-invalid=true], .threat-workspace input[aria-invalid=true],

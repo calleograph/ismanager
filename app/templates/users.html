@@ -4,9 +4,9 @@
 
 <h1>Пользователи и сеансы</h1>
 <section class="panel">
-<form class="actions" action="{{ url_for('admin.users') }}" method="get">
+<form class="admin-filter" action="{{ url_for('admin.users') }}" method="get">
   <label>Имя или логин<input type="search" maxlength="256" name="q" value="{{ query }}"></label>
-  <label><input type="checkbox" name="active" value="1" {{ 'checked' if active }}> Только с активными сеансами</label>
+  <label class="admin-check"><input type="checkbox" name="active" value="1" {{ 'checked' if active }}> Только с активными сеансами</label>
   <button type="submit">Найти</button>
   {% if query or active %}<a href="{{ url_for('admin.users') }}">Сбросить</a>{% endif %}
 </form>

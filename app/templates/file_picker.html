@@ -1,12 +1,12 @@
 {% macro file_picker(title, multiple=false) -%}
-<div class="file-picker">
+<div class="file-picker{{ ' file-picker-many' if multiple }}">
   <label>
     <span class="file-title">{{ title }}</span>
     <span class="file-zone">
       {{ caller() }}
       <span class="file-invitation" aria-hidden="true" hidden>
         {{ icon('download') }}<span>{{ 'Выбрать файлы' if multiple else 'Выбрать запись' }}</span>
-        <span>или перетащить в окно</span>
+        <span>{{ 'можно сразу много — или перетащите всю пачку сюда' if multiple else 'или перетащить в окно' }}</span>
       </span>
     </span>
   </label>

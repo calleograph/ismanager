@@ -23,9 +23,23 @@
   let transferring = false;
   let finished = false;
 
+  // Names never reach the server; they are kept for this tab to label the results.
+  const namesKey = url => 'redaction-names:' + new URL(url, location.href).pathname;
+  const names = () => { try { return JSON.parse(sessionStorage.getItem(namesKey(address.url))) || {}; } catch { return {}; } };
+  const forgetNames = () => { try { sessionStorage.removeItem(namesKey(address.url)); } catch {} };
+  function showNames() {
+    if (!address || !sessionForm) return;
+    const known = names();
+    document.querySelectorAll('#batch-results [data-ordinal]').forEach(cell => {
+      const name = known[cell.dataset.ordinal];
+      if (name) cell.querySelector('.file-name').textContent = name;
+    });
+  }
+
   window.addEventListener('pagehide', () => {
     clearTimeout(refreshTimer);
     if (!address?.cancel || transferring || finished) return;
+    forgetNames();
     const body = new URLSearchParams({csrf_token: csrf});
     if (!navigator.sendBeacon?.(address.cancel, body)) {
       fetch(address.cancel, {method:'POST', body, credentials:'same-origin', keepalive:true}).catch(() => {});
@@ -77,6 +91,7 @@
     try {
       const result = await post(sessionForm.action, {headers:{'X-CSRF-Token':csrf}});
       finished = true;
+      forgetNames();
       location.assign(result.url);
     } catch (error) {
       message.textContent = error.message;
@@ -105,6 +120,7 @@
     busy = true;
     uploadVersion++;
     field.disabled = true;
+    const transfer = starting ? document.getElementById('redaction-progress') : null;
     const button = form.querySelector('button[type=submit]');
     button.disabled = true;
     if (starting) form.elements.text.readOnly = true;
@@ -119,17 +135,22 @@
       for (const [index, file] of files.entries()) {
         if (ready.has(file)) continue;
         status.textContent = 'Передача ' + (index + 1) + ' из ' + files.length + ' · ' + file.name;
+        if (transfer) { transfer.hidden = false; transfer.max = files.length; transfer.value = index; }
         if (!keys.has(file)) keys.set(file, prefix + (++counter).toString(16).padStart(16, '0'));
         const headers = {'X-CSRF-Token': csrf, 'X-Upload-Key': keys.get(file)};
         const dot = file.name.lastIndexOf('.');
         const ext = dot < 0 ? '' : file.name.slice(dot + 1).toLowerCase();
+        let accepted;
         if (file.size > Number(form.dataset.limit) || !formats.has(ext)) {
           headers['Content-Type'] = 'application/json';
-          await post(address.upload, {headers, body: JSON.stringify({ext,size:file.size,hint:invalidHint(file)})});
+          accepted = await post(address.upload, {headers, body: JSON.stringify({ext,size:file.size,hint:invalidHint(file)})});
         } else {
           headers['Content-Type'] = 'application/octet-stream';
-          await post(address.upload + '?ext=' + encodeURIComponent(ext), {headers, body:file});
+          accepted = await post(address.upload + '?ext=' + encodeURIComponent(ext), {headers, body:file});
         }
+        try {
+          sessionStorage.setItem(namesKey(address.url), JSON.stringify({...names(), [accepted.ordinal]: file.name}));
+        } catch {}
         ready.add(file);
       }
       if (starting) {
@@ -147,6 +168,7 @@
     } finally {
       button.disabled = false;
       field.disabled = false;
+      if (transfer && !transferring) transfer.hidden = true;
       if (starting) form.elements.text.readOnly = false;
       busy = false;
       if (!starting && !finished) refresh();
@@ -185,6 +207,7 @@
           panel.querySelector('h2').textContent = 'Временные данные удалены';
           panel.replaceChildren(panel.querySelector('h2'));
           stateMessage.textContent = '';
+          forgetNames();
           sessionForm.hidden = true;
           if (form) form.closest('details').hidden = true;
         } else {
@@ -205,6 +228,7 @@
           if (!panel.isEqualNode(fresh)) {
             const keepFocus = panel.contains(active);
             panel.replaceWith(fresh);
+            showNames();
             if (keepFocus) {
               const same = [...fresh.querySelectorAll('a')].find(link => link.getAttribute('href') === active.getAttribute('href'));
               (same || fresh.querySelector('h2')).focus({preventScroll:true});
@@ -223,5 +247,5 @@
       scheduleRefresh(pending ? 3000 : 25000);
     }
   }
-  if (sessionForm) scheduleRefresh();
+  if (sessionForm) { showNames(); scheduleRefresh(); }
 })();
