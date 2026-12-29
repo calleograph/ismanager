@@ -1,10 +1,10 @@
 <section class="panel" id="load">
   <div class="load-head"><h2>Нагрузка распознавания из папок</h2>
     <span class="state">Сейчас {{ 'ночной' if load.night else 'дневной' }} режим · время сервера {{ load.clock }}</span></div>
-  <div class="load-bar" role="img" aria-label="Распознаванию доступно {{ load.budget }} из {{ load.cores }} ядер">
-    <span style="width:{{ (100 * load.budget / (load.cores or 1))|round|int }}%"></span></div>
-  <p><strong>Распознаванию — до {{ load.budget }} из {{ load.cores }} ядер</strong>, одновременно записей: {{ load.lanes }}. Остальное остаётся сайту, маскированию и другим службам.
-    {% if load.waiting %}В работе и в очереди из папок: {{ load.waiting }}.{% endif %}</p>
+  <div class="load-bar" role="img" aria-label="{% if load.waiting %}Записям из папок доступно {{ load.budget }} из {{ load.cores }} ядер{% else %}Очередь из папок пуста, ядра не заняты{% endif %}">
+    <span style="width:{{ (100 * load.budget / (load.cores or 1))|round|int if load.waiting else 0 }}%"></span></div>
+  {% if load.waiting %}<p><strong>Записям из папок — до {{ load.budget }} из {{ load.cores }} ядер</strong>, одновременно записей: {{ load.lanes }}. Остальное остаётся сайту, маскированию и другим службам. В работе и в очереди: {{ load.waiting }}.</p>
+  {% else %}<p><strong>Очередь из папок пуста — ничего не зарезервировано</strong>, весь процессор доступен пользователям. Когда появятся записи, им будет отдано до {{ load.budget }} из {{ load.cores }} ядер.</p>{% endif %}
   <form class="admin-schedule" method="post" action="{{ url_for('admin.load_schedule') }}" data-warn-unsaved>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>День начинается<input type="time" name="day_from" value="{{ load.day_from }}" required></label>

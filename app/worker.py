@@ -454,8 +454,6 @@ def main():
         LOG.info("GigaAM v3 E2E RNNT ready (%s)", os.getenv("ASR_DEVICE", "cpu"))
         # This process serves uploads from the site only, so a user never waits for the folder backlog.
         threading.Thread(target=run_folder_lanes, args=(database, data), daemon=True, name="folder-lanes").start()
-        import torch
-
         last_idle = 0
         resume_after_lock = False
         while True:
@@ -467,7 +465,6 @@ def main():
                     with db:
                         db.execute("UPDATE transcripts SET status='queued',started_at=NULL,recognizing_at=NULL WHERE status='running'")
                     resume_after_lock = False
-                torch.set_num_threads(resources.upload_threads(db))
                 uploaded = work(db, data, engine)
             except sqlite3.OperationalError as exc:
                 if not _busy(exc):

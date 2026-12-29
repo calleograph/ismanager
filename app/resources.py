@@ -1,7 +1,7 @@
 """Share of the processor that speech recognition may use, by time of day.
 
-The limit matters for recordings from watched folders: they arrive in bulk. An upload from the site has its own
-process in the worker and only takes a part of the same share while it runs.
+The limit binds only the processes of watched folders, and they exist only while there is a folder queue. An upload
+from the site has its own process in the worker, is never limited by the schedule, and folders make room for it.
 """
 import contextlib
 import os
@@ -17,7 +17,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS asr_schedule (
     night_from TEXT NOT NULL DEFAULT '20:00');
 INSERT OR IGNORE INTO asr_schedule(id) VALUES (1);
 """
-THREADS_PER_LANE = 4  # threads of an upload; one recording gains little beyond this
+THREADS_PER_LANE = 4  # usual threads of an upload; one recording gains little beyond this
 CORES_PER_LANE = 2.5  # measured: a recording with four threads keeps about this many cores busy
 MAX_LANES = 8
 LANE_MEMORY_MIB = 2500  # model, activations and ffmpeg of one process
@@ -93,10 +93,6 @@ def _capped(threads):
     if configured.isdecimal() and int(configured):
         threads = min(threads, int(configured))
     return max(1, threads)
-
-
-def upload_threads(db):
-    return _capped(min(THREADS_PER_LANE, core_budget(settings(db), cores())))
 
 
 def lane_threads(db):

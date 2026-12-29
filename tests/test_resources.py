@@ -27,6 +27,7 @@ def test_administrator_changes_the_schedule(tmp_path):
     app = create_app(dict(TESTING=True, DATA_DIR=tmp_path, SECRET_KEY=secrets.token_hex(32)))
     admin, _ = first_login(app)
     assert "Нагрузка распознавания из папок" in admin.get("/admin/").get_data(as_text=True)
+    assert "ничего не зарезервировано" in admin.get("/admin/").get_data(as_text=True)
     form = dict(day_from="08:00", day_share="40", night_from="21:00", night_share="85")
 
     def save(**values):
