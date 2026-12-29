@@ -38,7 +38,7 @@
         {% elif g.viewer %}
           <a class="account" href="{{ url_for('transcription.folders') }}" title="{{ g.viewer.display_name }}">{{ icon('users-round') }}<span>{{ g.viewer.display_name }}</span></a>
           <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet" aria-label="Выйти" title="Выйти">{{ icon('log-out') }}</button></form>
-        {% else %}<a class="account" href="{{ url_for('auth.login') }}">{{ icon('lock') }}Войти</a>{% endif %}
+        {% else %}<a class="account" href="{{ url_for('admin.index') }}">{{ icon('lock') }}Войти</a>{% endif %}
       </div>
     </div>
   </header>
