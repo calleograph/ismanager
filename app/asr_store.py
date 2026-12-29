@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 
-from . import meeting_store
+from . import meeting_store, resources
 
 RULE_TABLE = """CREATE TABLE {table} (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
@@ -50,6 +50,15 @@ def migrate_rules(db):
                 db.execute("""UPDATE watch_files SET state='settling',seen_since=unixepoch(),result_stamp='',
                               retry_at=0,recoveries=0,publish_intent=0,error=''
                               WHERE rule_id IN (SELECT id FROM watch_rules WHERE kind='redaction')""")
+            if "lane" not in file_columns:
+                db.execute("ALTER TABLE watch_files ADD COLUMN lane INTEGER NOT NULL DEFAULT 0")
+            if "viewer_groups" not in {row[1] for row in db.execute("PRAGMA table_info(watch_rules)")}:
+                db.execute("ALTER TABLE watch_rules ADD COLUMN viewer_groups TEXT NOT NULL DEFAULT ''")
+                # 0.16 renamed the default redaction folder. Existing rules keep writing where they did.
+                db.execute("""UPDATE watch_rules SET output_resource=input_resource,
+                                output_folder=CASE input_folder WHEN '' THEN 'Обезличено IS Manager'
+                                    ELSE input_folder || '/Обезличено IS Manager' END
+                              WHERE kind='redaction' AND output_resource IS NULL""")
             transcript_columns = {row[1] for row in db.execute("PRAGMA table_info(transcripts)")}
             for name in ("accepted_at", "started_at", "recognizing_at", "finished_at", "progress_at"):
                 if name not in transcript_columns:
@@ -110,6 +119,7 @@ def init_db(db):
         CREATE INDEX IF NOT EXISTS watch_content ON watch_files(source_sha) WHERE source_sha!='';
     """)
     migrate_rules(db)
+    db.executescript(resources.SCHEMA)
     db.executescript(meeting_store.SCHEMA)
     meeting_store.migrate(db)
 

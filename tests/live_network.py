@@ -145,7 +145,7 @@ def check_modules(page, origin, label):
 
     page.goto(origin + "/redaction/")
     page.locator('#redaction-form [name="text"]').fill("Связь по почте test@example.org")
-    page.get_by_role("button", name="Обезличить", exact=True).click()
+    page.get_by_role("button", name="Замаскировать", exact=True).click()
     result = page.locator("#redacted-text").input_value()
     assert result.strip() and "example.org" not in result
 
@@ -153,8 +153,8 @@ def check_modules(page, origin, label):
     page.locator('#redaction-form input[type="file"]').set_input_files(
         dict(name="excel-export.csv", mimeType="text/csv", buffer=EXCEL_CSV),
     )
-    page.get_by_role("button", name="Обезличить", exact=True).click()
-    expect(page.get_by_role("heading", name="Обезличивание файла", exact=True, level=1)).to_be_visible()
+    page.get_by_role("button", name="Замаскировать", exact=True).click()
+    expect(page.get_by_role("heading", name="Маскирование файла", exact=True, level=1)).to_be_visible()
     download = page.get_by_role("link", name="Скачать TXT")
     expect(download).to_be_visible(timeout=30000)
     address = download.get_attribute("href")

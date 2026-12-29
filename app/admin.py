@@ -16,7 +16,7 @@ from flask.cli import with_appcontext
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 from ldap3.utils.dn import parse_dn
 
-from . import directory, journal, llm_admin, meeting_store, redaction_batch, telemetry, watch_admin
+from . import directory, folder_access, journal, llm_admin, meeting_store, redaction_batch, resources, telemetry, watch_admin
 from .asr_store import model_status
 from .auth import protected, reveal
 from .db import audit, auth_settings, get_db
@@ -71,13 +71,18 @@ def directory_login(login, password):
             if not db.execute("SELECT 1 FROM directories WHERE id=? AND enabled=1 AND config=? AND password=?",
                               (row["id"], row["config"], row["password"])).fetchone():
                 return None
-            if not directory_admin(cfg, user):
-                db.execute("UPDATE users SET admin=0 WHERE identity=?", (key,))
-                db.execute("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE identity=?)", (key,))
-                return None
-            db.execute("""INSERT INTO users(identity,username,display_name,admin) VALUES (?,?,?,?)
+            admin = directory_admin(cfg, user)
+            if not admin:
+                former = db.execute("SELECT id FROM users WHERE identity=? AND admin=1", (key,)).fetchone()
+                if former:
+                    db.execute("UPDATE users SET admin=0 WHERE id=?", (former["id"],))
+                    db.execute("DELETE FROM sessions WHERE user_id=?", (former["id"],))
+                if not folder_access.is_viewer(db, user.groups):
+                    return None
+            db.execute("""INSERT INTO users(identity,username,display_name,admin,groups) VALUES (?,?,?,?,?)
                 ON CONFLICT(identity) DO UPDATE SET username=excluded.username,
-                display_name=excluded.display_name,admin=excluded.admin""", (key, user.login, user.display_name, 1))
+                display_name=excluded.display_name,admin=excluded.admin,groups=excluded.groups""",
+                       (key, user.login, user.display_name, int(admin), json.dumps(user.groups, ensure_ascii=False)))
         return db.execute("SELECT * FROM users WHERE identity=? AND disabled=0", (key,)).fetchone()
     return None
 
@@ -97,7 +102,30 @@ def index():
     data = current_app.config["DATA_DIR"]
     return render_template("admin.html", profiles=profiles, counts=counts, events=events, maintenance=maintenance_status(),
                            policy=auth_settings(), model_status=model_status(data), system=telemetry.system_info(data),
-                           meeting=meeting_store.settings(db))
+                           meeting=meeting_store.settings(db), load=load_status(db))
+
+
+def load_status(db):
+    row = resources.settings(db)
+    total = resources.cores()
+    budget = resources.core_budget(row, total)
+    lanes = resources.lane_limit(db)
+    return dict(row) | dict(night=resources.is_night(row), clock=time.strftime("%H:%M"), cores=int(total), budget=budget,
+                            lanes=lanes, waiting=resources.pending_files(db))
+
+
+@bp.post("/load-schedule")
+def load_schedule():
+    db = get_db()
+    try:
+        with db:
+            resources.save(db, request.form)
+            audit("load.saved", g.user["id"])
+    except ValueError as exc:
+        flash(str(exc), "error")
+    else:
+        flash("Расписание нагрузки сохранено.")
+    return redirect(url_for(".index", _anchor="load"))
 
 
 @bp.post("/meeting-settings")

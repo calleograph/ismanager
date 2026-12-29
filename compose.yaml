@@ -17,7 +17,8 @@ services:
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
     volumes:
       - data:/data
-      - watch:/watch:ro
+      - ${WATCH_DIR:-watch}:/watch:ro
+      - /etc/localtime:/etc/localtime:ro
       - redaction_tmp:/run/ismanager-redaction
       - ./.runtime/control:/control:ro
     ports:
@@ -32,6 +33,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
+    # Under contention the web pages and masking get twice the processor weight of recognition.
+    cpu_shares: 512
     environment:
       ASR_DEVICE: ${ASR_DEVICE:-cpu}
       ASR_THREADS: ${ASR_THREADS:-}
@@ -40,7 +43,8 @@ services:
     volumes:
       - data:/data
       - models:/models
-      - watch:/watch
+      - ${WATCH_DIR:-watch}:/watch
+      - /etc/localtime:/etc/localtime:ro
     depends_on:
       web:
         condition: service_healthy
@@ -60,7 +64,7 @@ services:
       WATCH_POLL_SECONDS: ${WATCH_POLL_SECONDS:-15}
     volumes:
       - data:/data
-      - watch:/watch
+      - ${WATCH_DIR:-watch}:/watch
       - redaction_tmp:/run/ismanager-redaction
     depends_on:
       web:
@@ -83,7 +87,7 @@ services:
       DATA_DIR: /data
     volumes:
       - data:/data
-      - watch:/watch
+      - ${WATCH_DIR:-watch}:/watch
     depends_on:
       web:
         condition: service_healthy

@@ -63,7 +63,7 @@ redactionForm.addEventListener('submit', async event => {
 
   const body = new FormData(redactionForm);
   redactionForm.setAttribute('aria-busy', 'true');
-  redactionStatus.textContent = file ? 'Передача файла…' : 'Обезличивание и проверка…';
+  redactionStatus.textContent = file ? 'Передача файла…' : 'Маскирование и проверка…';
   redactionProgress.hidden = false;
   redactionProgress.removeAttribute('value');
   const polling = new AbortController();
@@ -77,7 +77,7 @@ redactionForm.addEventListener('submit', async event => {
       if (state.status !== 204) {
         const {phase, progress, age} = await state.json();
         if (polling.signal.aborted) return;
-        latestStatus = phase === 'reading' ? 'Извлечение текста' : 'Обезличивание и проверка';
+        latestStatus = phase === 'reading' ? 'Извлечение текста' : 'Маскирование и проверка';
         if (Number.isInteger(progress)) {
           redactionProgress.value = progress;
           latestStatus += ' — ' + progress + '%';
@@ -180,7 +180,7 @@ function showFileActions() {
   const count = fileField.files.length;
   const many = count % 10 === 1 && count % 100 !== 11 ? 'файл'
     : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'файла' : 'файлов';
-  submitRedaction.textContent = count > 1 ? 'Обезличить ' + count + ' ' + many : 'Обезличить';
+  submitRedaction.textContent = count > 1 ? 'Замаскировать ' + count + ' ' + many : 'Замаскировать';
 }
 
 fileField.addEventListener('change', showFileActions);

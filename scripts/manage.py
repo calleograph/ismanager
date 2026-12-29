@@ -101,7 +101,7 @@ def build(source=ROOT, tag=None):
         builder = ["docker", "build"]
         env = {**os.environ, "DOCKER_BUILDKIT": "0"}
     for service, file in (("worker", "Dockerfile.worker"), ("web", "Dockerfile")):
-        stage = "Сборка обработчика GigaAM" if service == "worker" else "Сборка веб-приложения и обезличивателя"
+        stage = "Сборка обработчика GigaAM" if service == "worker" else "Сборка веб-приложения и маскировщика"
         print(stage, flush=True)
         progress(stage)
         torch_index = settings().get("TORCH_INDEX_URL") if service == "worker" else None

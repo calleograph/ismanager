@@ -133,7 +133,7 @@ def begin(user_id, reservations=()):
     with db:
         db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (now, digest(session.get("sid", ""))))
         # Access can change between the directory bind and issuing the cookie.
-        issued = db.execute("INSERT INTO sessions(token,user_id,expires) SELECT ?,id,? FROM users WHERE id=? AND disabled=0 AND admin=1",
+        issued = db.execute("INSERT INTO sessions(token,user_id,expires) SELECT ?,id,? FROM users WHERE id=? AND disabled=0",
                             (digest(new_sid), now + 3600 * auth_settings()["hours"], user_id))
         if not issued.rowcount:
             abort(401, description="Вход отклонён.")
@@ -165,6 +165,8 @@ def accept_totp(user, code):
 def login():
     from .admin import directory_login
     if request.method == "GET":
+        if g.viewer:
+            return redirect(url_for("transcription.folders"))
         return redirect(url_for("dashboard")) if g.user and g.user["admin"] else render_template("login.html")
     name = request.form.get("username", "").strip()
     password = request.form.get("password", "")
@@ -181,11 +183,15 @@ def login():
         else:
             user = directory_login(name, password)
     code = request.form.get("code", "").strip()
-    if not user or not user["admin"] or (user["totp"] and not (code.isascii() and code.isdigit() and accept_totp(user, code))):
+    # A directory user who is not an administrator comes back only if a folder is opened to their group.
+    if not user or (user["totp"] and not (code.isascii() and code.isdigit() and accept_totp(user, code))):
         with db:
             audit("login.denied")
         return render_template("login.html", error="Не удалось войти. Проверьте имя пользователя и пароль. Если подключён аутентификатор, раскройте «Код двухфакторной защиты» и введите текущий код."), 401
     begin(user["id"], reservations)
+    if not user["admin"]:
+        session.pop("admin_return", None)
+        return redirect(url_for("transcription.folders"))
     return after_signin(user["id"])
 
 

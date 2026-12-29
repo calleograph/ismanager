@@ -40,7 +40,7 @@ class RecordingCanceled(Exception):
 
 
 def status(data_dir, label, ready=False):
-    path = data_dir / "asr-status.tmp"
+    path = data_dir / f"asr-status-{os.getpid()}.tmp"
     path.write_text(json.dumps({"time": time.time(), "ready": ready, "label": label}))
     path.replace(data_dir / "asr-status.json")
 
@@ -339,8 +339,82 @@ def work(db, data_dir, engine):
     return True
 
 
+def _busy(exc):
+    return getattr(exc, "sqlite_errorcode", 0) & 255 in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+
+
+def folder_lane(data, lane):
+    """One folder recognition process: takes queued files until the queue is empty or the schedule needs it gone."""
+    import torch
+
+    from . import folder_watch, resources
+
+    os.nice(10)  # A recording uploaded on the site and the web pages always come first.
+    folder_watch.LANE = lane
+    db = folder_watch.connect(os.getenv("DATABASE") or data / "ismanager.sqlite3")
+    secret = os.getenv("SECRET_KEY", "")
+    engine = load_engine(Path(os.getenv("MODEL_DIR", "/models")))
+    check_at = 0
+
+    def throttle():
+        # Called between speech fragments, so a new time window or an upload takes effect within seconds.
+        nonlocal check_at
+        if time.monotonic() >= check_at:
+            torch.set_num_threads(resources.lane_threads(db))
+            resources.pin(db)
+            check_at = time.monotonic() + 5
+
+    idle_since = time.monotonic()
+    while (lane < resources.lane_limit(db) or resources.unpublished(db)) and time.monotonic() - idle_since < 30:
+        try:
+            check_at = 0
+            throttle()
+            if folder_watch.work(db, data, engine, secret, check_active=throttle):
+                idle_since = time.monotonic()
+                status(data, "GigaAM обрабатывает запись из папки", True)
+            else:
+                time.sleep(1)
+        except sqlite3.OperationalError as exc:
+            if not _busy(exc):
+                raise
+            db.rollback()
+            time.sleep(2)
+            folder_watch.recover(db, data, lane=lane)
+    return 0
+
+
+def run_folder_lanes(database, data):
+    """Start and collect folder processes. The model is loaded only while there is something to recognise."""
+    from . import folder_watch, resources
+
+    db = folder_watch.connect(database)
+    lanes = {}
+    retry_at = 0
+    while True:
+        try:
+            for lane, process in list(lanes.items()):
+                if process.poll() is None:
+                    continue
+                del lanes[lane]
+                folder_watch.recover(db, data, lane=lane)
+                if process.returncode:
+                    LOG.error("Folder recognition process %s stopped (%s)", lane, process.returncode)
+                    retry_at = time.monotonic() + 30
+            if time.monotonic() >= retry_at:
+                for lane in range(resources.wanted_lanes(db)):
+                    if lane not in lanes:
+                        lanes[lane] = subprocess.Popen(
+                            [sys.executable, "-m", "app.worker", "lane", str(lane)],
+                            env=os.environ | {"OMP_WAIT_POLICY": "PASSIVE"})
+                        break  # one at a time: each process loads its own copy of the model
+        except Exception as exc:
+            db.rollback()
+            LOG.error("Folder recognition control failed (%s)", type(exc).__name__)
+        time.sleep(3)
+
+
 def main():
-    from . import folder_watch, telemetry
+    from . import folder_watch, resources, telemetry
 
     data = Path(os.getenv("DATA_DIR", "/data"))
     if sys.argv[1:] == ["health"]:
@@ -351,6 +425,8 @@ def main():
             return 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     data.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:2] == ["lane"]:
+        return folder_lane(data, int(sys.argv[2]))
     with (data / "asr-worker.lock").open("a") as lock:
         # Only the holder may reclaim interrupted work after a container restart.
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -376,6 +452,10 @@ def main():
                 status(data, "Ошибка подготовки GigaAM. Подробности в журнале worker, повтор через минуту.")
                 time.sleep(60)
         LOG.info("GigaAM v3 E2E RNNT ready (%s)", os.getenv("ASR_DEVICE", "cpu"))
+        # This process serves uploads from the site only, so a user never waits for the folder backlog.
+        threading.Thread(target=run_folder_lanes, args=(database, data), daemon=True, name="folder-lanes").start()
+        import torch
+
         last_idle = 0
         resume_after_lock = False
         while True:
@@ -386,20 +466,18 @@ def main():
                 if resume_after_lock:
                     with db:
                         db.execute("UPDATE transcripts SET status='queued',started_at=NULL,recognizing_at=NULL WHERE status='running'")
-                    folder_watch.recover(db, data)
                     resume_after_lock = False
+                torch.set_num_threads(resources.upload_threads(db))
                 uploaded = work(db, data, engine)
-                watched = folder_watch.work(db, data, engine, secret)
             except sqlite3.OperationalError as exc:
-                error_code = getattr(exc, "sqlite_errorcode", 0) & 255
-                if error_code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                if not _busy(exc):
                     raise
                 db.rollback()
                 resume_after_lock = True
                 LOG.warning("Queue database busy. Retrying.")
                 time.sleep(2)
                 continue
-            if not uploaded and not watched:
+            if not uploaded:
                 time.sleep(1)
 
 

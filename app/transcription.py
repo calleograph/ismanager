@@ -1,4 +1,5 @@
 """Authenticated recording uploads, transcript editor and exports."""
+from io import BytesIO
 from pathlib import Path
 import re
 import time
@@ -7,11 +8,11 @@ from uuid import uuid4
 
 from flask import (
     Blueprint, Response, abort, current_app, flash, g, redirect,
-    render_template, request, url_for,
+    render_template, request, send_file, url_for,
 )
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from . import meeting_store
+from . import folder_access, meeting_store
 from .asr_store import init_db, model_status, source_path
 from .db import get_db
 from .personal_history import history_page
@@ -38,6 +39,15 @@ UPLOAD_ERRORS = {
     "empty": "В выбранном файле 0 байт. Выберите копию записи со звуком.",
     "large": "Запись больше 512 МиБ. Разделите её на части до 512 МиБ и загрузите каждую отдельно.",
 }
+
+
+@bp.app_template_filter("local_time")
+def local_time(value):
+    """A UTC stamp from the database as the server's own date and time."""
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).astimezone().strftime("%d.%m.%Y %H:%M")
+    except (TypeError, ValueError):
+        return value
 
 
 @bp.before_app_request
@@ -86,7 +96,86 @@ def upload_page(error=None, status=200):
         WHERE t.owner=? AND instr(casefold(t.filename),?)>0 ORDER BY t.rowid DESC LIMIT 51 OFFSET ?""")
     return render_template("transcription/index.html", history=history, status=STATUS,
                            meeting_status=MEETING_STATUS, model_status=model_status(_data()), upload_errors=UPLOAD_ERRORS,
-                           upload_error=error), status
+                           upload_error=error, folders=folder_link()), status
+
+
+def folder_link():
+    """'open' for those who may read folder transcripts, 'login' for others when some folder is shared."""
+    if folder_access.rules(get_db(), g.get("reader")):
+        return "open"
+    return "login" if g.get("reader") is None and folder_access.shared(get_db()) else ""
+
+
+FOLDER_STATE = {"settling": "Ожидается окончание записи", "queued": "В очереди", "running": "Идёт распознавание",
+                "publishing": "Сохраняется текст", "done": "Готово", "existing": "Текст уже был в папке",
+                "conflict": "Требует внимания администратора", "failed": "Ошибка", "missing": "Файл убран из папки"}
+
+
+@bp.get("/folders/")
+def folders():
+    if g.get("reader") is None:
+        return redirect(url_for("auth.login"))
+    db = get_db()
+    allowed = folder_access.rules(db, g.get("reader"))
+    query = request.args.get("q", "").strip()[:256]
+    page = request.args.get("page", 1, type=int)
+    chosen = request.args.get("folder", type=int)
+    if not 1 <= page <= 10_000_000:
+        abort(400)
+    ids = [rule["id"] for rule in allowed if chosen is None or rule["id"] == chosen]
+    rows = db.execute(f"""SELECT f.id,f.name,f.state,f.timed_text!='' AS ready,r.name AS folder,
+               strftime('%d.%m.%Y %H:%M',f.updated,'unixepoch','localtime') AS changed
+        FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
+        WHERE f.rule_id IN ({",".join("?" * len(ids))}) AND instr(casefold(f.name),?)>0
+        ORDER BY f.updated DESC,f.id DESC LIMIT 51 OFFSET ?""",
+                      (*ids, query.casefold(), (page - 1) * 50)).fetchall() if ids else []
+    return render_template("transcription/folders.html", rows=rows[:50], more=len(rows) > 50, page=page, query=query,
+                           rules=allowed, chosen=chosen, states=FOLDER_STATE)
+
+
+def _folder_file(file_id):
+    """A recognised file of a folder this reader may open. Everything else does not exist for them."""
+    if g.get("reader") is None:
+        abort(404)
+    db = get_db()
+    ids = {rule["id"] for rule in folder_access.rules(db, g.get("reader"))}
+    row = db.execute("""SELECT f.id,f.rule_id,f.name,f.stamp,f.timed_text,f.processing_note,r.name AS folder
+        FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id WHERE f.id=? AND f.timed_text!=''""",
+                     (file_id,)).fetchone() if 0 < file_id < 2**63 else None
+    if row is None or row["rule_id"] not in ids:
+        abort(404)
+    return row
+
+
+def _folder_documents(row):
+    return get_db().execute("""SELECT protocol_html,map_html FROM meeting_outputs
+        WHERE watch_id=? AND stamp=? AND state='done'""", (row["id"], row["stamp"])).fetchone()
+
+
+@bp.get("/folders/<int:file_id>")
+def folder_file(file_id):
+    row = _folder_file(file_id)
+    documents = _folder_documents(row)
+    return render_template("transcription/folder_file.html", file=row,
+                           protocol=bool(documents and documents["protocol_html"]),
+                           meeting_map=bool(documents and documents["map_html"]))
+
+
+@bp.get("/folders/<int:file_id>/<kind>")
+def folder_export(file_id, kind):
+    row = _folder_file(file_id)
+    stem = Path(row["name"]).stem
+    if kind == "text":
+        body, name, mimetype = row["timed_text"], f"{stem}.txt", "text/plain"
+    elif kind in ("protocol", "map"):
+        documents = _folder_documents(row)
+        body = documents and documents[f"{kind}_html"]
+        if not body:
+            abort(404)
+        name, mimetype = f"{stem}.{'Протокол' if kind == 'protocol' else 'Карта встречи'}.html", "text/html"
+    else:
+        abort(404)
+    return send_file(BytesIO(body.encode()), mimetype=mimetype, as_attachment=True, download_name=name, max_age=0)
 
 
 @bp.route("/", methods=["GET", "POST"])
@@ -168,8 +257,8 @@ def job_report(job):
     for field, label in (("accepted_at", "Запись принята в очередь"), ("started_at", "Проверка звуковой дорожки"),
                          ("recognizing_at", "Распознавание русской речи"), ("finished_at", STATUS[state])):
         if job[field]:
-            stamp = datetime.fromtimestamp(job[field], timezone.utc).strftime("%H:%M:%S")
-            events.append(f"{stamp} UTC · {label}")
+            stamp = datetime.fromtimestamp(job[field]).strftime("%H:%M:%S")
+            events.append(f"{stamp} · {label}")
     stage = STATUS[state]
     if state == "running":
         stage = "Распознавание русской речи" if job["recognizing_at"] else "Проверка звуковой дорожки"

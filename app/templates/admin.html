@@ -2,6 +2,7 @@
 {% block admin_content %}
 <div class="admin-head"><h1>Администрирование</h1><span class="admin-version">IS Manager · {{ config.VERSION }}</span></div>
 {% include 'maintenance.html' %}
+{% include 'load.html' %}
 <div class="admin-overview">
 <section class="panel"><h2>{{ icon('users-round') }} Пользователи и сеансы</h2>
 <div class="admin-numbers"><a href="{{ url_for('admin.users') }}"><strong>{{ counts.users }}</strong><span>Учётных записей</span></a><a href="{{ url_for('admin.users',active=1) }}"><strong>{{ counts.sessions }}</strong><span>Активных сеансов</span></a></div>

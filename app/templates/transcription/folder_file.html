@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ file.name }} · Транскрибация{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='transcription.css') }}">{% endblock %}
+{% block content %}
+<div class="asr-detail">
+  <a href="{{ url_for('.folders') }}">← Стенограммы из папок</a>
+  <h1>{{ file.name }}</h1>
+  <section class="panel">
+    <div class="asr-heading"><h2>Стенограмма</h2><span>{{ file.folder }}</span></div>
+    <div class="asr-toolbar">
+      <a class="btn" href="{{ url_for('.folder_export', file_id=file.id, kind='text') }}">{{ icon('download') }} Скачать TXT</a>
+      <button type="button" class="secondary" data-copy="#folder-text">Скопировать текст</button>
+      {% if protocol %}<a class="btn secondary" href="{{ url_for('.folder_export', file_id=file.id, kind='protocol') }}">{{ icon('download') }} Протокол</a>{% endif %}
+      {% if meeting_map %}<a class="btn secondary" href="{{ url_for('.folder_export', file_id=file.id, kind='map') }}">{{ icon('download') }} Карта встречи</a>{% endif %}
+    </div>
+    {% if file.processing_note %}<p class="muted">{{ file.processing_note }}</p>{% endif %}
+    <label for="folder-text">Текст записи</label>
+    <textarea id="folder-text" readonly rows="18">{{ file.timed_text }}</textarea>
+  </section>
+</div>
+{% endblock %}

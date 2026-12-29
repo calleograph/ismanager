@@ -171,7 +171,7 @@ def test_redaction_destinations_and_physical_cycles(setup, storage_kind):
                 output_resource=sub_id, enabled="on")
     new = "/admin/watches/new"
     chosen = client.get(new + "?kind=redaction").get_data(as_text=True)
-    assert 'name="kind" value="redaction"' in chosen and 'Обезличено IS Manager' in chosen
+    assert 'name="kind" value="redaction"' in chosen and 'Маскировано IS Manager' in chosen
     assert 'name="delete_source"' not in chosen
     one = post(new, **form, delete_source="on")
     assert one.status_code == 302

@@ -19,7 +19,7 @@
     <tbody>{% for item in files %}<tr><td data-ordinal="{{ item.ordinal }}"><span class="file-name">Файл № {{ item.ordinal }}</span>{% if item.ext %}<small>№ {{ item.ordinal }} · {{ item.ext|upper }}</small>{% endif %}</td>
       <td class="state state-{{ item.state }}">{% if item.state == 'running' %}
         <div class="redact-meter"><label for="redaction-file-progress-{{ item.ordinal }}">
-          {{ 'Обезличивание и проверка' if item.extracted else 'Извлечение текста' }}{% if item.progress is not none %} — {{ item.progress }}%{% endif %}</label>
+          {{ 'Маскирование и проверка' if item.extracted else 'Извлечение текста' }}{% if item.progress is not none %} — {{ item.progress }}%{% endif %}</label>
           <progress class="redact-progress" id="redaction-file-progress-{{ item.ordinal }}" max="100"{% if item.progress is not none %} value="{{ item.progress }}"{% endif %}></progress>
         </div>
         {% if item.activity_age is not none and item.activity_age >= 20 %}<small class="muted">Последняя отметка {{ item.activity_age }} с назад</small>{% endif %}

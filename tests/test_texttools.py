@@ -147,7 +147,7 @@ class RouteTests(unittest.TestCase):
             ({"text": "я"*60001}, "В тексте больше 60 000 знаков"),
             ({"file": (io.BytesIO(b"unknown"), "example.bin")}, "Этот формат не поддерживается"),
             ({"file": (io.BytesIO(), "example.txt")}, "Выбранный файл пуст"),
-            ({"text": "text", "file": (io.BytesIO(b"x"), "x.txt")}, "Чтобы обезличить файлы"),
+            ({"text": "text", "file": (io.BytesIO(b"x"), "x.txt")}, "Чтобы замаскировать файлы"),
         ]:
             with self.subTest(message=message):
                 response = self.post("/redaction/", **fields)

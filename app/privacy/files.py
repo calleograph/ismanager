@@ -92,7 +92,7 @@ class Projection:
         if self.secret_values:
             text, repeated = mask_known_values(text, self.secret_values)
             if len(text) > self.limit:
-                raise ProjectionLimitError("Обезличенная таблица превышает предел обработки.")
+                raise ProjectionLimitError("Замаскированная таблица превышает предел обработки.")
         return text, self.masked_cells + repeated
 
 

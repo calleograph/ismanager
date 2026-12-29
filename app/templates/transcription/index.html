@@ -4,6 +4,7 @@
 {% block content %}
 {% from "file_picker.html" import file_picker with context %}
 <h1>Транскрибация</h1>
+{% include "transcription/tabs.html" %}
 <div class="asr-workspace">
 <section class="panel asr-upload">
   <h2>Новая запись</h2>
@@ -34,7 +35,7 @@
   {% if history.rows %}
   <ul class="asr-jobs">{% for job in history.rows %}<li>
     <div><a href="{{ url_for('.detail', job_id=job.id) }}">{{ job.filename }}</a>
-      <small>{{ status[job.status] }} · {{ job.created }} UTC</small>
+      <small>{{ status[job.status] }} · {{ job.created|local_time }}</small>
       {% if job.meeting_state %}<small>{{ 'Протокол до правок' if job.meeting_state == 'done' and job.edited else meeting_status[job.meeting_state] }}</small>{% endif %}
     </div>
     {% if job.status == 'done' %}

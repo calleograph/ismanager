@@ -17,7 +17,7 @@ from app.db import get_db
 
 def check_bookmark(page, origin, password):
     page.goto(origin + "/admin/watches/new?kind=redaction&q=private-label")
-    expect(page.get_by_role("heading", name="Вход администратора")).to_be_visible()
+    expect(page.get_by_role("heading", name="Вход")).to_be_visible()
     page.get_by_label("Имя пользователя").fill("admin")
     page.get_by_label("Пароль", exact=True).fill(password)
     page.get_by_role("button", name="Войти").click()
@@ -57,7 +57,7 @@ def check_folder_form(page):
 
 def check_schedule(page, origin, operations):
     page.goto(origin + "/admin/")
-    form = page.locator("form.admin-schedule")
+    form = page.locator("#maintenance form.admin-schedule")
     expect(form.get_by_role("checkbox", name="Устанавливать новые выпуски автоматически")).to_be_checked()
     expect(form.get_by_label("Время")).to_have_value("01:00")
     expect(form).to_contain_text("Следующая проверка: 16.12 в 01:00 (UTC+03:00)")

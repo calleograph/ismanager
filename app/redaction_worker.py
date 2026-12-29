@@ -53,7 +53,7 @@ def main():
                 uploads_first = not uploads_first
             else:
                 time.sleep(1)
-        raise RuntimeError("Обход папок обезличивания остановлен.")
+        raise RuntimeError("Обход папок маскирования остановлен.")
 
 
 if __name__ == "__main__":

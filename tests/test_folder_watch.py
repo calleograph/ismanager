@@ -28,7 +28,7 @@ class FolderWatchTests(unittest.TestCase):
         self.txt = self.output / "Запись.txt"
         self.transcribed = []
 
-    def fake_asr(self, path, engine, progress, *, timed):
+    def fake_asr(self, path, engine, progress, *, timed, check_active=None):
         self.assertTrue(timed)
         words = path.read_text()
         self.transcribed.append(words)

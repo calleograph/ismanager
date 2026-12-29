@@ -241,8 +241,8 @@ def test_live_samba(tmp_path):
                 out.publish_text("текст.txt", "посторонняя")
             out.publish_text("текст.txt", "вторая", previous_sha256=digest("первая".encode()))
             assert out.read_text("текст.txt") == "вторая"
-            out.publish_text("документ.txt", "устаревшее обезличивание")
-            prior = dict(previous_sha256=digest("устаревшее обезличивание".encode()),
+            out.publish_text("документ.txt", "устаревшее маскирование")
+            prior = dict(previous_sha256=digest("устаревшее маскирование".encode()),
                          previous_document=out.stat("документ.txt"))
             out.publish_text("документ.txt", "проверено", **prior)
             out.publish_text("документ.txt", "проверено", **prior)

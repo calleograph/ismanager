@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% set title = 'Обезличивание файла' if batch.single_file else 'Обезличивание файлов' %}
+{% set title = 'Маскирование файла' if batch.single_file else 'Маскирование файлов' %}
 {% block title %}{{ title }} · IS Manager{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static',filename='redaction.css') }}">
@@ -7,7 +7,7 @@
 {% if counts.get('running') or counts.get('queued') %}<noscript><meta http-equiv="refresh" content="15"></noscript>{% endif %}
 {% endblock %}
 {% block content %}
-<a href="{{ url_for('redaction.index') }}">← Обезличивание</a>
+<a href="{{ url_for('redaction.index') }}">← Маскирование</a>
 <h1>{{ title }}</h1>
 <p>Файлы обрабатываются по полному профилю. Скачайте результат в этой вкладке. После выдачи файла и при закрытии вкладки временные данные удаляются.</p>
 {% if not batch.single_file %}

@@ -84,8 +84,8 @@ def check_file_drop(browser, origin):
         assert selected.evaluate("input => [...input.files].map(file => file.name)") == ["first.txt", "second.txt"]
         assert page.url == origin + "/redaction/"
         documents.dispose()
-        page.get_by_role("button", name="Обезличить").click()
-        expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
+        page.get_by_role("button", name="Замаскировать").click()
+        expect(page.get_by_role("heading", name="Маскирование файлов", level=1)).to_be_visible()
         expect(page.locator("#batch-results")).to_contain_text("Всего 2")
         extra = drag([("extra.txt", "text/plain")])
         assert not dispatch("drop", extra)
@@ -152,7 +152,7 @@ def check_redaction_upload(browser, origin):
             form = page.locator("#redaction-form")
             files = form.locator('input[type="file"][name="file"][multiple]')
             expect(page.locator('input[type="file"]')).to_have_count(1)
-            submit = form.get_by_role("button", name="Обезличить")
+            submit = form.get_by_role("button", name="Замаскировать")
             submit.click()
             expect(form.locator("#redaction-error")).to_contain_text("Исходный текст")
             expect(page.locator('main a[href*="/redaction/batches/"]')).to_have_count(0)
@@ -169,11 +169,11 @@ def check_redaction_upload(browser, origin):
                 page.route(origin + "/redaction/", reject_with_proxy_message, times=1)
                 submit.click()
                 expect(form.locator("#redaction-error")).to_contain_text("Сервер не подтвердил обработку")
-                expect(page.get_by_role("heading", name="Обезличивание")).to_be_visible()
+                expect(page.get_by_role("heading", name="Маскирование")).to_be_visible()
                 assert rejected == [form.locator('[name="csrf_token"]').input_value()]
                 assert files.evaluate("field => field.files.length") == 1
             submit.click()
-            expect(page.get_by_role("heading", name="Обезличенный результат")).to_be_visible(timeout=15000)
+            expect(page.get_by_role("heading", name="Замаскированный результат")).to_be_visible(timeout=15000)
             expect(page.locator("#redacted-text")).to_have_value("first sample", timeout=15000)
             with page.expect_download() as download:
                 page.get_by_role("button", name="Скачать", exact=True).click()
@@ -203,7 +203,7 @@ def check_redaction_upload(browser, origin):
                 expect(form.locator("#redaction-error")).to_contain_text("Проверьте соединение")
                 assert files.evaluate("field => field.files.length") == 2
             submit.click()
-            expect(page.get_by_role("heading", name="Обезличивание файлов", level=1, exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Маскирование файлов", level=1, exact=True)).to_be_visible()
             results = page.locator("#batch-results")
             expect(results).to_contain_text("Всего 2")
             if javascript:
@@ -227,7 +227,7 @@ def check_redaction_upload(browser, origin):
                 assert context.request.get(batch_url).status == 404
             files.set_input_files(dict(name="one.csv", mimeType="text/csv", buffer=b"title;value\none;example"))
             submit.click()
-            expect(page.get_by_role("heading", name="Обезличивание файла", level=1, exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Маскирование файла", level=1, exact=True)).to_be_visible()
             expect(page.locator("#batch-results")).to_contain_text("В очереди")
             expect(page.get_by_text("Добавить файлы", exact=True)).to_be_hidden()
             batch_url = page.url
@@ -294,7 +294,7 @@ def check_batch_progress(app, page, batch_id):
     page.get_by_role("link", name="Обновить состояние").click()
     meter = page.locator("#redaction-file-progress-1")
     expect(meter).to_have_attribute("value", "78")
-    expect(page.locator("#batch-results")).to_contain_text("Обезличивание и проверка — 78%")
+    expect(page.locator("#batch-results")).to_contain_text("Маскирование и проверка — 78%")
     expect(page.locator("#batch-state-message")).to_have_text("Состояние обновлено.")
     with app.app_context(), redaction_batch.get_temp_db() as db:
         db.execute("UPDATE redaction_batch_files SET progress=91,activity=unixepoch() WHERE batch_id=? AND ordinal=1", (batch_id,))
@@ -368,8 +368,8 @@ def check_results(app, page, origin):
         dict(name="sample.txt", mimeType="text/plain", buffer=b"Test"),
         dict(name="other.txt", mimeType="text/plain", buffer=b"Second test"),
     ])
-    page.get_by_role("button", name="Обезличить 2 файла", exact=True).click()
-    expect(page.get_by_role("heading", name="Обезличивание файлов", level=1)).to_be_visible()
+    page.get_by_role("button", name="Замаскировать 2 файла", exact=True).click()
+    expect(page.get_by_role("heading", name="Маскирование файлов", level=1)).to_be_visible()
     batch_url = page.url
     navigations.clear()
     check_batch_progress(app, page, int(batch_url.rsplit("/", 1)[-1]))

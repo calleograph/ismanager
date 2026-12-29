@@ -1,0 +1,4 @@
+{% if folders %}<nav class="tabs" aria-label="Источники записей">
+  <a href="{{ url_for('transcription.index') }}"{% if request.endpoint=='transcription.index' %} aria-current="page"{% endif %}>Мои записи</a>
+  <a href="{{ url_for('transcription.folders') if folders=='open' else url_for('auth.login') }}"{% if request.endpoint=='transcription.folders' %} aria-current="page"{% endif %}>Из папок{% if folders=='login' %} <small>после входа</small>{% endif %}</a>
+</nav>{% endif %}

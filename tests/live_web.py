@@ -26,10 +26,10 @@ def run(tmp):
             page.get_by_role("heading", name="Рабочее пространство").wait_for()
             public_nav = page.get_by_role("navigation", name="Разделы")
             assert public_nav.get_by_role("link", name="Система").count() == 0
-            for label in ("Транскрибация", "Обезличивание", "Пароли", "Модели угроз"):
+            for label in ("Транскрибация", "Маскирование", "Пароли", "Модели угроз"):
                 public_nav.get_by_role("link", name=label).click()
                 assert page.locator("main h1").is_visible()
-            page.get_by_role("link", name="Вход администратора").click()
+            page.get_by_role("link", name="Войти").click()
             page.get_by_label("Имя пользователя").fill("admin")
             page.get_by_label("Пароль", exact=True).fill(pw)
             page.get_by_role("button", name="Войти").click()
@@ -42,8 +42,8 @@ def run(tmp):
             page.get_by_role("button", name="Сменить тему").click()
             assert page.locator("html").get_attribute("data-theme") == "dark"
             for width, labels in (
-                (1366, ("Транскрибация", "Обезличивание", "Пароли", "Модели угроз", "Система", "Обзор")),
-                (390, ("Записи", "Обезличить", "Пароли", "Угрозы", "Система", "Обзор")),
+                (1366, ("Транскрибация", "Маскирование", "Пароли", "Модели угроз", "Система", "Обзор")),
+                (390, ("Записи", "Маскировать", "Пароли", "Угрозы", "Система", "Обзор")),
             ):
                 page.set_viewport_size(dict(width=width, height=820))
                 for label in labels:

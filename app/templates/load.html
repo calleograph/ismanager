@@ -1,0 +1,17 @@
+<section class="panel" id="load">
+  <div class="load-head"><h2>Нагрузка распознавания из папок</h2>
+    <span class="state">Сейчас {{ 'ночной' if load.night else 'дневной' }} режим · время сервера {{ load.clock }}</span></div>
+  <div class="load-bar" role="img" aria-label="Распознаванию доступно {{ load.budget }} из {{ load.cores }} ядер">
+    <span style="width:{{ (100 * load.budget / (load.cores or 1))|round|int }}%"></span></div>
+  <p><strong>Распознаванию — до {{ load.budget }} из {{ load.cores }} ядер</strong>, одновременно записей: {{ load.lanes }}. Остальное остаётся сайту, маскированию и другим службам.
+    {% if load.waiting %}В работе и в очереди из папок: {{ load.waiting }}.{% endif %}</p>
+  <form class="admin-schedule" method="post" action="{{ url_for('admin.load_schedule') }}" data-warn-unsaved>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>День начинается<input type="time" name="day_from" value="{{ load.day_from }}" required></label>
+    <label>Днём, % ядер<input type="number" name="day_share" value="{{ load.day_share }}" min="10" max="95" required></label>
+    <label>Ночь начинается<input type="time" name="night_from" value="{{ load.night_from }}" required></label>
+    <label>Ночью, % ядер<input type="number" name="night_share" value="{{ load.night_share }}" min="10" max="95" required></label>
+    <button class="secondary">Сохранить расписание</button>
+  </form>
+  <p class="muted">Загрузки записей через сайт идут отдельной очередью и не ждут папки. Изменения действуют без перезапуска, в пределах нескольких секунд.</p>
+</section>

@@ -120,7 +120,7 @@ def create_app(config=None):
             request.max_content_length = 12000
         elif request.endpoint == "redaction.export_result":
             request.max_form_memory_size = 9 * 1024**2
-        g.user = None
+        g.user = g.viewer = g.reader = None
         if request.endpoint in {"static", "health"}:
             return
         if request.endpoint != "admin.maintenance_status" and (Path(os.getenv("CONTROL_DIR", "/control")) / "maintenance").exists():
@@ -132,8 +132,15 @@ def create_app(config=None):
             ).fetchone()
             if g.user is None:
                 auth.clear_login()
+            elif not g.user["admin"]:
+                # Signing in only opens shared folders: own materials stay with the browser, as before.
+                g.viewer, g.user = g.user, None
         public = request.endpoint == "dashboard" or request.blueprint in {"transcription", "redaction", "passwords", "threats"}
-        if request.endpoint and not public and request.endpoint != "auth.login" and g.user is None:
+        # Who may read folder transcripts: an administrator or a signed-in directory reader.
+        g.reader = g.viewer or (g.user if g.user is not None and g.user["admin"] else None)
+        if g.viewer and request.endpoint and not public and request.endpoint not in {"auth.login", "auth.logout"}:
+            abort(403)
+        if request.endpoint and not public and request.endpoint not in {"auth.login", "auth.logout"} and g.user is None:
             auth.remember_admin_page()
             return redirect(url_for("auth.login"))
         if g.user is not None:
@@ -151,7 +158,7 @@ def create_app(config=None):
             ):
                 hint = "Форма устарела. Обновите страницу и повторите отправку. Если вы прикрепляли файл, выберите его снова."
                 if request.endpoint in redaction_uploads:
-                    hint = ("Не удалось подтвердить сеанс загрузки. Откройте форму обезличивания заново, "
+                    hint = ("Не удалось подтвердить сеанс загрузки. Откройте форму маскирования заново, "
                             "выберите файлы и повторите отправку. Если ошибка повторится, сообщите "
                             "администратору время попытки.")
                 abort(400, description=hint)
@@ -202,7 +209,7 @@ def create_app(config=None):
             hint = exc.description
         elif exc.code == 404 and request.path.startswith("/redaction/"):
             title = "Временный результат недоступен"
-            hint = "Откройте обезличивание и запустите обработку заново."
+            hint = "Откройте маскирование и запустите обработку заново."
         elif exc.code == 413:
             hint = {
                 "redaction.index": redaction_batch.FORM_LIMIT_HINT,

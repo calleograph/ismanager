@@ -24,7 +24,7 @@ MAX_INLINE_RESULT = 8 * 1024**2
 
 INPUT_HINTS = {
     "empty": EMPTY_SOURCE, "long": LONG_SOURCE,
-    "conflict": "Чтобы обезличить файлы, очистите поле «Исходный текст». Чтобы обработать текст, снимите выбор файлов.",
+    "conflict": "Чтобы замаскировать файлы, очистите поле «Исходный текст». Чтобы обработать текст, снимите выбор файлов.",
     "format": "Этот формат не поддерживается. Сохраните документ в TXT, DOCX или PDF и выберите его снова.",
     "empty_file": "Выбранный файл пуст. Выберите документ с текстом или сканом.",
     "large_file": "Файл больше 64 МиБ. Разделите его на части размером до 64 МиБ.",
@@ -180,14 +180,14 @@ def export_result():
     try:
         scope, expected = export_signer().loads(request.form.get("ticket", ""))
     except BadSignature:
-        abort(422, description="Подпись результата недействительна. Выполните обезличивание заново.")
+        abort(422, description="Подпись результата недействительна. Выполните маскирование заново.")
     if not secrets.compare_digest(scope, export_scope()):
         abort(404)
     result = normalize_result(request.form.get("result", ""))
     if len(result.encode("utf-8")) > MAX_INLINE_RESULT:
         abort(413)
     if not secrets.compare_digest(expected, result_hash(result)):
-        abort(422, description="Текст результата изменился. Выполните обезличивание заново.")
+        abort(422, description="Текст результата изменился. Выполните маскирование заново.")
     extension = request.form.get("format", "txt")
     if extension == "txt":
         data, mimetype = result, "text/plain"

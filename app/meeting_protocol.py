@@ -56,10 +56,10 @@ def anonymized(lines, timeout=180):
     try:
         masked, _, _ = analyze_document("\n".join(line.text for line in lines), policy_for("faceless"), timeout=timeout)
     except Exception:
-        raise MeetingProtocolError("Не удалось проверить обезличивание стенограммы. Запрос к модели не отправлен.") from None
+        raise MeetingProtocolError("Не удалось проверить маскирование стенограммы. Запрос к модели не отправлен.") from None
     parts = masked.split("\n")
     if len(parts) != len(lines):
-        raise MeetingProtocolError("После обезличивания не удалось сопоставить фрагменты. Запрос к модели не отправлен.")
+        raise MeetingProtocolError("После маскирования не удалось сопоставить фрагменты. Запрос к модели не отправлен.")
     return [Line(line.position, clean(part), line.start, line.end) for line, part in zip(lines, parts) if clean(part)]
 
 

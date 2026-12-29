@@ -3,13 +3,13 @@ import sqlite3
 
 from flask import abort, current_app, flash, g, redirect, render_template, request, url_for
 
-from . import meeting_store, watch_storage
+from . import folder_access, meeting_store, watch_storage
 from .auth import protected
 from .db import audit, get_db
 from .folder_watch import output_location, storage_location
 
 RESOURCE_FIELDS = ("kind", "path", "server", "share", "domain", "username", "port")
-KINDS = {"transcription": "Транскрибация", "redaction": "Обезличивание"}
+KINDS = {"transcription": "Транскрибация", "redaction": "Маскирование"}
 ROUTE_FIELDS = ("input_resource", "input_folder", "output_resource", "output_folder")
 STATES = {
     "settling": "Ожидается завершение записи", "queued": "В очереди", "running": "Распознаётся",
@@ -202,13 +202,13 @@ def validate_rule_folders(db, proposed, rule_id):
     source, target = folders(proposed)
     redact = proposed["kind"] == "redaction"
     if redact and source == target:
-        raise ValueError("Для обезличенного текста выберите другую выходную папку.")
+        raise ValueError("Для замаскированного текста выберите другую выходную папку.")
     for other in db.execute("SELECT * FROM watch_rules WHERE id!=? AND kind=?", (rule_id, proposed["kind"])):
         other_source, other_target = folders(other)
         if source == other_source:
             raise ValueError("Эта входная папка уже используется в другом правиле того же назначения.")
         if redact and (source == other_target or target == other_source):
-            raise ValueError("Вход одного правила обезличивания не может быть выходом другого.")
+            raise ValueError("Вход одного правила маскирования не может быть выходом другого.")
 
 
 def save_rule(db, row):
@@ -229,13 +229,17 @@ def save_rule(db, row):
         "SELECT 1 FROM watch_files WHERE rule_id=? LIMIT 1", (row["id"],)
     ).fetchone():
         raise ValueError("Для изменения папок правила с историей обработки создайте новое правило.")
-    params = (name, *route, int(kind == "transcription" and "delete_source" in request.form), int("enabled" in request.form))
+    groups = folder_access.group_lines(request.form.get("viewer_groups", "")) if kind == "transcription" else []
+    if len(groups) > 64 or any(len(group) > 512 or not group.isprintable() for group in groups):
+        raise ValueError("Укажите до 64 групп, каждую с новой строки.")
+    params = (name, *route, int(kind == "transcription" and "delete_source" in request.form), int("enabled" in request.form),
+              "\n".join(groups))
     if row:
         db.execute("""UPDATE watch_rules SET name=?,input_resource=?,input_folder=?,output_resource=?,output_folder=?,
-                      delete_source=?,enabled=?,last_scan=0 WHERE id=?""", (*params, row["id"]))
+                      delete_source=?,enabled=?,viewer_groups=?,last_scan=0 WHERE id=?""", (*params, row["id"]))
         return row["id"]
     return db.execute("""INSERT INTO watch_rules(name,input_resource,input_folder,output_resource,output_folder,
-                         delete_source,enabled,kind) VALUES (?,?,?,?,?,?,?,?)""", (*params, kind)).lastrowid
+                         delete_source,enabled,viewer_groups,kind) VALUES (?,?,?,?,?,?,?,?,?)""", (*params, kind)).lastrowid
 
 
 def rule_edit(rule_id=None):
@@ -253,13 +257,13 @@ def rule_edit(rule_id=None):
     if kind not in KINDS:
         abort(400)
     form = dict(row or {"name": "", "kind": kind, "input_resource": None, "input_folder": "", "output_resource": None,
-                        "output_folder": "", "enabled": True, "delete_source": False})
+                        "output_folder": "", "enabled": True, "delete_source": False, "viewer_groups": ""})
     error = ""
     if action is not None:
         try:
             with db:
                 if action == "save":
-                    form.update({key: request.form.get(key, "") for key in ("name", *ROUTE_FIELDS)})
+                    form.update({key: request.form.get(key, "") for key in ("name", "viewer_groups", *ROUTE_FIELDS)})
                     form["kind"] = request.form.get("kind", form["kind"])
                     form.update(enabled="enabled" in request.form, delete_source="delete_source" in request.form)
                     rule_id = save_rule(db, row)
@@ -323,7 +327,7 @@ def rule_edit(rule_id=None):
             if saved:
                 choices.append(saved)
     has_resources = bool(choices) or bool(db.execute("SELECT 1 FROM watch_resources LIMIT 1").fetchone())
-    states = STATES | {"running": "Обезличивается"} if form["kind"] == "redaction" else STATES
+    states = STATES | {"running": "Маскируется"} if form["kind"] == "redaction" else STATES
     return render_template("watch/rule.html", rule_id=rule_id, row=row, data=form, choices=choices,
                            files=files[:50], file_more=len(files)>50, file_page=file_page, file_query=file_query,
                            file_state=file_state, position=list_position(), states=states, kinds=KINDS, error=error, choice_query=choice_query,

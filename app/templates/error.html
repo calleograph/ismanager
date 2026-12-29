@@ -5,7 +5,7 @@
 <section class="panel error-page">
   <p class="muted">Ошибка {{ error.code }}</p><h1>{{ title }}</h1>
   <p>{{ detail }}</p>
-  {% set section = {'transcription':'К записям', 'redaction':'К обезличиванию', 'threats':'К моделям угроз', 'passwords':'К генератору паролей', 'admin':'В администрирование'}.get(request.blueprint) %}
+  {% set section = {'transcription':'К записям', 'redaction':'К маскированию', 'threats':'К моделям угроз', 'passwords':'К генератору паролей', 'admin':'В администрирование'}.get(request.blueprint) %}
   {% if section %}<a class="btn secondary" href="{{ url_for(request.blueprint + '.index') }}">{{ icon('arrow-left') }} {{ section }}</a>
   {% else %}<a class="btn secondary" href="{{ url_for('dashboard') }}">{{ icon('arrow-left') }} В рабочее пространство</a>{% endif %}
 </section>

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Стенограммы из папок{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='transcription.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">{% endblock %}
+{% block content %}
+<h1>Транскрибация</h1>
+{% set folders='open' %}{% include "transcription/tabs.html" %}
+<section class="panel">
+  {% if rules %}
+  <form class="admin-filter" method="get">
+    <label>Поиск по имени файла<input type="search" name="q" value="{{ query }}" maxlength="256"></label>
+    {% if rules|length > 1 %}<label>Папка<select name="folder"><option value="">Все доступные</option>{% for rule in rules %}<option value="{{ rule.id }}" {{ 'selected' if chosen==rule.id }}>{{ rule.name }}</option>{% endfor %}</select></label>{% endif %}
+    <button>Найти</button>
+    {% if query or chosen %}<a href="{{ url_for('.folders') }}">Сбросить</a>{% endif %}
+  </form>
+  {% if rows %}
+  <table class="admin-records"><thead><tr><th scope="col">Запись</th><th scope="col">Папка</th><th scope="col">Состояние</th><th scope="col">Изменено</th></tr></thead>
+    <tbody>{% for row in rows %}<tr>
+      <td>{% if row.ready %}<a href="{{ url_for('.folder_file', file_id=row.id) }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td>
+      <td data-label="Папка">{{ row.folder }}</td>
+      <td data-label="Состояние"><span class="state {{ row.state }}">{{ states.get(row.state, row.state) }}</span></td>
+      <td data-label="Изменено">{{ row.changed }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% elif query or page>1 %}<p role="status">Файлы не найдены.</p>
+  {% else %}<p>В доступных вам папках пока нет записей. Они появятся после обхода папки.</p>{% endif %}
+  {% if page>1 or more %}<nav class="admin-pages" aria-label="Страницы списка">
+    {% if page>1 %}<a rel="prev" href="{{ url_for('.folders', q=query or none, folder=chosen, page=page-1) }}">← Назад</a>{% endif %}
+    {% if more %}<a rel="next" href="{{ url_for('.folders', q=query or none, folder=chosen, page=page+1) }}">Дальше →</a>{% endif %}
+  </nav>{% endif %}
+  {% else %}<p>Ни одна папка не открыта для ваших групп. Обратитесь к администратору IS Manager.</p>{% endif %}
+</section>
+{% endblock %}

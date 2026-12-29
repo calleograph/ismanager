@@ -1,5 +1,5 @@
 {% macro icon(name) -%}<svg class="icon" aria-hidden="true"><use href="{{ url_for('static',filename='icons/sprite.svg') }}#{{ name }}"/></svg>{%- endmacro %}
-{% set sections = [('transcription','play','Транскрибация','Записи'), ('redaction','shield-check','Обезличивание','Обезличить'), ('passwords','key-round','Пароли','Пароли'), ('threats','list-checks','Модели угроз','Угрозы')] %}
+{% set sections = [('transcription','play','Транскрибация','Записи'), ('redaction','shield-check','Маскирование','Маскировать'), ('passwords','key-round','Пароли','Пароли'), ('threats','list-checks','Модели угроз','Угрозы')] %}
 {% macro nav_item(target, symbol, label, compact, current) -%}
 <a href="{{ target }}"{% if current %} aria-current="page"{% endif %}>
   {{ icon(symbol) }}<span class="nav-label">{{ label }}</span><span class="nav-short">{{ compact }}</span>
@@ -35,7 +35,10 @@
         {% if g.user and g.user.admin %}
           <a class="account" href="{{ url_for('auth.account') }}" title="{{ g.user.display_name }}">{{ icon('users-round') }}<span>{{ g.user.display_name }}</span></a>
           <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet" aria-label="Выйти" title="Выйти">{{ icon('log-out') }}</button></form>
-        {% else %}<a class="account" href="{{ url_for('admin.index') }}">{{ icon('lock') }}Вход администратора</a>{% endif %}
+        {% elif g.viewer %}
+          <a class="account" href="{{ url_for('transcription.folders') }}" title="{{ g.viewer.display_name }}">{{ icon('users-round') }}<span>{{ g.viewer.display_name }}</span></a>
+          <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="quiet" aria-label="Выйти" title="Выйти">{{ icon('log-out') }}</button></form>
+        {% else %}<a class="account" href="{{ url_for('auth.login') }}">{{ icon('lock') }}Войти</a>{% endif %}
       </div>
     </div>
   </header>

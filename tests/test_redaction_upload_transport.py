@@ -132,7 +132,7 @@ def test_single_background_upload_works_in_both_modes_without_rendering_result(b
     assert enhanced.status_code == 202 and enhanced.json["url"] == where
     assert enhanced.headers["X-IS-Fragment"] == "redaction-queued"
     initial = client.get(where).get_data(as_text=True)
-    assert "Обезличивание файла" in initial and "В очереди" in initial
+    assert "Маскирование файла" in initial and "В очереди" in initial
     assert 'id="batch-upload"' not in initial
     assert client.post(where + "/files", data={**document(), "csrf_token": csrf}).status_code == 409
     large_text = "Проверенный результат.\n" * 125_000
@@ -146,7 +146,7 @@ def test_single_background_upload_works_in_both_modes_without_rendering_result(b
         assert db.execute("SELECT state,extracted FROM redaction_batch_files").fetchone()[:] == ("running", 1)
         on_progress(78)
         checking = client.get(where, headers={"X-IS-Fragment": "batch-results"}).get_data(as_text=True)
-        assert "Обезличивание и проверка — 78%" in checking and 'max="100" value="78"' in checking
+        assert "Маскирование и проверка — 78%" in checking and 'max="100" value="78"' in checking
         return large_text, {"secret": 2}, []
 
     monkeypatch.setattr(redaction_batch, "redact_file", redact)

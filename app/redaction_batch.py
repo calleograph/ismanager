@@ -36,7 +36,7 @@ MAX_FILES = 200
 MAX_QUEUED_BYTES = 192 * CHUNK
 MAX_RESULT_BYTES = 192 * CHUNK
 MAX_RESULT_FILE_BYTES = 128 * CHUNK
-EXPIRED = "Временная обработка завершена. Откройте форму обезличивания и выберите файлы снова."
+EXPIRED = "Временная обработка завершена. Откройте форму маскирования и выберите файлы снова."
 STATES = {"queued":"В очереди", "running":"Обрабатывается", "done":"Готов", "failed":"Ошибка", "downloaded":"Скачан"}
 ERRORS = {
     "extension":"Формат не поддерживается. Сохраните документ в TXT, DOCX или PDF и добавьте его в пакет.",
@@ -47,14 +47,14 @@ ERRORS = {
     "timeout":"Обработка заняла слишком много времени. Разделите документ на части и добавьте их по очереди.",
     "locked":"Снимите защиту документа или сохраните копию без шифрования.",
     "verification":"Не удалось завершить автоматическую проверку. Повторите обработку.",
-    "capacity":"Временная память обезличивания занята. Скачайте готовые результаты или повторите немного позже.",
-    "model":"Модель обезличивания недоступна. Попросите администратора проверить её установку и повторите обработку.",
+    "capacity":"Временная память маскирования занята. Скачайте готовые результаты или повторите немного позже.",
+    "model":"Модель маскирования недоступна. Попросите администратора проверить её установку и повторите обработку.",
     "interrupted":"Обработка была прервана. Добавьте файл повторно.",
     "missing":"Временный оригинал отсутствует. Добавьте файл повторно.",
     "internal":"Обработчик не завершил задачу. Добавьте файл повторно или обратитесь к администратору.",
 }
 
-ADD_EMPTY = "Выберите файл в поле «Файлы для обезличивания», затем нажмите «Добавить в пакет»."
+ADD_EMPTY = "Выберите файл в поле «Файлы для маскирования», затем нажмите «Добавить в пакет»."
 
 
 class BatchCancelled(Exception):
@@ -411,7 +411,7 @@ def reserve_batch(*, single_file=False, nonce=None):
             return row["id"]
         total, mine = db.execute("SELECT count(*), coalesce(sum(owner=?),0) FROM redaction_batches", (identity,)).fetchone()
         if total >= MAX_JOBS or mine >= MAX_OWNER_JOBS:
-            abort(429,description="Слишком много открытых задач обезличивания. Закройте лишние вкладки и повторите.")
+            abort(429,description="Слишком много открытых задач маскирования. Закройте лишние вкладки и повторите.")
         while True:
             batch_id = secrets.randbits(48) + 1
             if db.execute("SELECT 1 FROM redaction_batches WHERE id=?", (batch_id,)).fetchone():
@@ -513,7 +513,7 @@ def record(db, batch_id, key, ext, fingerprint, source, size, error):
 
 def upload_file(batch_id):
     if owned_batch(batch_id, renew=True)["single_file"]:
-        abort(409, description="Для обработки другого файла откройте форму обезличивания.")
+        abort(409, description="Для обработки другого файла откройте форму маскирования.")
     if request.mimetype == "multipart/form-data":
         files = selected_files()
         if not files:

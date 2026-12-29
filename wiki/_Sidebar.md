@@ -3,7 +3,7 @@
 **Работа с материалами**
 
 - [Транскрибация](recordings.md)
-- [Обезличивание](redaction.md)
+- [Маскирование](redaction.md)
 - [Генератор паролей](passwords.md)
 - [Модель угроз](threat-model.md)
 

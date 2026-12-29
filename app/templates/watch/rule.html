@@ -25,15 +25,19 @@
     <label>Входная подпапка<input name="input_folder" value="{{ data.input_folder }}" placeholder="Пусто для корневой папки"></label>
   </fieldset>
   <details class="folder-destination"{% if data.output_resource or data.output_folder or error %} open{% endif %}>
-    <summary>Папка для результата{% if not data.output_resource %} · {{ 'Обезличено IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}{% endif %}</summary>
+    <summary>Папка для результата{% if not data.output_resource %} · {{ 'Маскировано IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}{% endif %}</summary>
     <fieldset class="folder-fields"><legend>Куда сохранять результаты</legend>
     {% if large %}<div class="resource-search" data-resource-options="{{ url_for('admin.storage_options') }}" data-for="output_resource" hidden><label>Поиск выходного ресурса<input type="search" maxlength="256" autocomplete="off" placeholder="Название, папка или сервер"></label><small role="status">Показаны первые 50 ресурсов. Введите часть названия для поиска.</small></div>{% endif %}
-    <label>Выходной ресурс<select name="output_resource"><option value="">Папка «{{ 'Обезличено IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}» внутри входной папки</option>
+    <label>Выходной ресурс<select name="output_resource"><option value="">Папка «{{ 'Маскировано IS Manager' if data.kind=='redaction' else 'Тексты IS Manager' }}» внутри входной папки</option>
       {% for option in choices %}<option value="{{ option.id }}" {{ 'selected' if data.output_resource|int == option.id }}>{{ option.name }}</option>{% endfor %}
     </select></label>
     <label>Подпапка выбранного выходного ресурса<input name="output_folder" value="{{ data.output_folder }}" placeholder="Пусто для корневой папки ресурса"></label>
   </fieldset>
   </details>
+  {% if data.kind!='redaction' %}<fieldset class="folder-access"><legend>Кому доступны стенограммы этой папки</legend>
+    <label>Группы Active Directory<textarea name="viewer_groups" rows="3" aria-describedby="viewers-help" placeholder="Название группы или её DN, по одной в строке">{{ data.viewer_groups }}</textarea></label>
+    <p class="muted" id="viewers-help">Участники групп входят под своей учётной записью и читают стенограммы в разделе «Транскрибация → Из папок». Пока список пуст, стенограммы видят только администраторы. Права на саму сетевую папку настраиваются отдельно.</p>
+  </fieldset>{% endif %}
   <label><input type="checkbox" name="enabled" {{ 'checked' if data.enabled }}> Включить наблюдение</label>
   {% if data.kind!='redaction' %}<details{% if data.delete_source %} open{% endif %}><summary>Хранение исходных записей</summary>
     <label class="field"><input type="checkbox" name="delete_source" aria-describedby="deletion-help" {{ 'checked' if data.delete_source }}> Удалять обработанный исходный файл после сохранения текста</label>
@@ -63,9 +67,9 @@
   </form>
   {% if files %}
   <table class="admin-records"><caption>Журнал обработки · страница {{ file_page }}</caption>
-    <thead><tr><th>Обновление, UTC</th><th>Исходный файл</th><th>Состояние</th><th>Выходной файл</th></tr></thead>
+    <thead><tr><th>Обновление</th><th>Исходный файл</th><th>Состояние</th><th>Выходной файл</th></tr></thead>
     <tbody>{% for f in files %}
-    <tr><td>{{ f.changed }}</td><td data-label="Исходный файл">{{ f.name }}</td><td data-label="Состояние">{{ states.get(f.state, f.state) }}
+    <tr><td>{{ f.changed|local_time }}</td><td data-label="Исходный файл">{{ f.name }}</td><td data-label="Состояние">{{ states.get(f.state, f.state) }}
       {% if f.error %}<p>{{ f.error }}</p>{% endif %}
       {% if f.state=='done' and f.processing_note %}<p>{{ f.processing_note }}</p>{% endif %}
       {% if f.meeting_legacy %}<p>Протокол создан в предыдущей версии IS Manager.</p>

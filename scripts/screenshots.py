@@ -40,6 +40,13 @@ def run(control):
                        ("sample", owner, "Учебная запись совещания.wav", "done",
                         "[00:00:02] Добрый день. Сегодня мы проверяем запись звука.\n"
                         "[00:00:09] После проверки можно сохранить текст."))
+            db.execute("INSERT INTO watch_resources(name,kind,path) VALUES ('Архив записей','local','records')")
+            db.execute("INSERT INTO watch_rules(name,input_resource,viewer_groups) VALUES ('Планёрки отдела',1,'Секретари')")
+            for number, (name, state) in enumerate((("Планёрка 21 декабря.mp3", "done"), ("Совещание по проекту.m4a", "done"),
+                                                    ("Обзор за неделю.ogg", "running"), ("Учебное интервью.wav", "queued")), 1):
+                db.execute("""INSERT INTO watch_files(rule_id,name,stamp,state,seen_since,updated,output_name,output_key,timed_text)
+                              VALUES(1,?,'s',?,0,unixepoch()-?,?,?,?)""",
+                           (name, state, number * 5000, name + ".txt", str(number), "Учебный текст." if state == "done" else ""))
         stop = threading.Event()
 
         def worker():
@@ -83,7 +90,7 @@ def run(control):
                 page.goto(origin + "/redaction/")
                 page.locator("#redaction-form input[type=file]").set_input_files(files)
                 shot(IMG / "redaction-file-selection.png")
-                page.get_by_role("button", name="Обезличить 3 файла").click()
+                page.get_by_role("button", name="Замаскировать 3 файла").click()
                 expect(page.locator("#batch-results")).to_have_attribute("data-pending", "0", timeout=120000)
                 shot(IMG / "redaction-batch.png")
 
@@ -93,10 +100,13 @@ def run(control):
                 page.get_by_role("button", name="Войти").click()
                 page.goto(origin + "/transcription/sample")
                 shot(IMG / "recording.png")
+                page.goto(origin + "/transcription/folders/")
+                shot(IMG / "folder-transcripts.png")
                 page.goto(origin + "/admin/")
                 expect(page.locator("#maintenance [data-message]")).to_contain_text(version)
                 page.get_by_text("Ход операции", exact=True).click()
                 shot(IMG / "update-panel.png", page.locator("#maintenance"))
+                shot(IMG / "load-schedule.png", page.locator("#load"))
                 browser.close()
                 assert not errors, errors
                 (IMG / "version.txt").write_text(version + "\n")

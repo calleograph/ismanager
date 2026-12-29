@@ -244,7 +244,7 @@ with sqlite3.connect('/data/ismanager.sqlite3') as db:
     assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name IN ('redactions','redaction_batch_files')").fetchone()
     assert db.execute("SELECT f.timed_text FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id WHERE r.kind='redaction'").fetchone()==('',)
 """)
-        print("Доменная папка дала обезличенный TXT с нейтральным именем. Оригинал сохранён.", flush=True)
+        print("Доменная папка дала замаскированный TXT с нейтральным именем. Оригинал сохранён.", flush=True)
         check_batch(page, origin, ticket)
 
 

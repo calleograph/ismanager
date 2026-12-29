@@ -18,11 +18,11 @@ def run(origin, baseline):
         expect(owner.get_by_role("link", name="К содержанию")).to_be_focused()
         owner.keyboard.press("Enter")
         expect(owner.locator("main")).to_be_focused()
-        owner.get_by_role("navigation", name="Разделы").get_by_role("link", name="Обезличивание").click()
+        owner.get_by_role("navigation", name="Разделы").get_by_role("link", name="Маскирование").click()
         if not baseline:
             native = browser.new_page(java_script_enabled=False)
             native.goto(origin + "/redaction/")
-            native.get_by_role("button", name="Обезличить", exact=True).click()
+            native.get_by_role("button", name="Замаскировать", exact=True).click()
             expect(native.locator("#redaction-error")).to_contain_text("Исходный текст")
             field = native.locator('#redaction-form input[type="file"]')
             expect(native.locator("main [aria-invalid=true]")).to_be_focused()
@@ -30,7 +30,7 @@ def run(origin, baseline):
                 {"name": "native.txt", "mimeType": "text/plain", "buffer": b"first sample"},
                 {"name": "second.txt", "mimeType": "text/plain", "buffer": b"second sample"},
             ])
-            native.get_by_role("button", name="Обезличить", exact=True).click()
+            native.get_by_role("button", name="Замаскировать", exact=True).click()
             expect(native.locator("#batch-results")).to_contain_text("Всего 2")
             native.get_by_text("Добавить файлы", exact=True).click()
             field = native.locator("#batch-upload input[type=file]")
@@ -42,7 +42,7 @@ def run(origin, baseline):
             source.fill("Синтетический текст")
             upload = owner.locator('#redaction-form input[type="file"]')
             upload.set_input_files({"name": "sample.txt", "mimeType": "text/plain", "buffer": b"sample"})
-            owner.get_by_role("button", name="Обезличить", exact=True).click()
+            owner.get_by_role("button", name="Замаскировать", exact=True).click()
             expect(owner.locator("#redaction-error")).to_contain_text("очистите поле «Исходный текст»")
             with owner.expect_event("dialog") as warning:
                 owner.evaluate("setTimeout(() => location.reload(), 0)")
@@ -60,14 +60,14 @@ def run(origin, baseline):
                 {"name": "sample.txt", "mimeType": "text/plain", "buffer": b"first sample"},
                 {"name": "second.txt", "mimeType": "text/plain", "buffer": b"second sample"},
             ])
-            owner.get_by_role("button", name="Обезличить", exact=True).click()
-        heading = "Пакет №" if baseline else "Обезличивание файлов"
+            owner.get_by_role("button", name="Замаскировать", exact=True).click()
+        heading = "Пакет №" if baseline else "Маскирование файлов"
         expect(owner.get_by_role("heading", name=heading, level=1)).to_be_visible()
         batch = urlsplit(owner.url).path
         owner.get_by_role("link", name="IS Manager", exact=True).click()
         if baseline:
             start = time.perf_counter()
-            owner.get_by_role("navigation", name="Разделы").get_by_role("link", name="Обезличивание").click()
+            owner.get_by_role("navigation", name="Разделы").get_by_role("link", name="Маскирование").click()
             owner.locator(f'main a[href="{batch}"]').click()
             expect(owner.get_by_role("heading", name=heading, level=1)).to_be_visible()
             print(f"Reopen batch: 2 clicks, {time.perf_counter()-start:.3f}s")

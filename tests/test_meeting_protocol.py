@@ -39,10 +39,10 @@ def test_unconfigured_or_unverified_source_never_sends_text(monkeypatch):
         engine.generate(source)
 
     def unavailable(*_):
-        raise engine.MeetingProtocolError("Не удалось проверить обезличивание.")
+        raise engine.MeetingProtocolError("Не удалось проверить маскирование.")
 
     monkeypatch.setattr(engine, "anonymized", unavailable)
-    with pytest.raises(engine.MeetingProtocolError, match="обезличивание"):
+    with pytest.raises(engine.MeetingProtocolError, match="маскирование"):
         engine.generate(source, profiles={"protocol": {"id": 1}},
                         request=lambda *_: pytest.fail("source sent without verification"))
 

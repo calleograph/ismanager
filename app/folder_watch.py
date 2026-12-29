@@ -17,9 +17,11 @@ LOG = logging.getLogger("watch")
 INTERVAL = 15
 RETRY_DELAY = 30
 MAX_BYTES = 512 * 1024**2
+PUBLISH_LEASE = 600
+LANE = 0  # set by each folder recognition process so their temporary recordings do not collide
 REDACTION_REVISION = 1
 DEFAULT_FOLDER = "Тексты IS Manager"
-REDACTION_FOLDER = "Обезличено IS Manager"
+REDACTION_FOLDER = "Маскировано IS Manager"
 REDACTED_OUTPUT = re.compile(r"ismanager-redacted-[0-9a-f]{32}(?:\.previous-[0-9a-f]{12}-[0-9a-f]{10})?\.txt", re.I)
 BLOCKED_OUTPUT = "Имя TXT занято другим объектом. Переименуйте его для записи результата."
 EXTRACTION_NOTES = {
@@ -107,7 +109,7 @@ def reserve_alternate(db, item, rule, now, sha, **values):
         db.execute("BEGIN IMMEDIATE")
         filename, key = output_slot(db, rule, item["name"], sha)
         return change(db, item, now, output_name=filename, output_key=key, fallback_sha=sha,
-                      published_sha="", output_stamp="", publish_intent=0, **values)
+                      published_sha="", output_stamp="", publish_intent=0, **{"retry_at": 0, **values})
 
 
 def current_rule(db, rule_id):
@@ -296,7 +298,7 @@ def scan_loop(database, secret, interval, *, kind="transcription"):
 
 def scratch_path(data_dir, kind):
     if kind == "transcription":
-        return Path(data_dir) / "watch-source.tmp"
+        return Path(data_dir) / (f"watch-source-{LANE}.tmp" if LANE else "watch-source.tmp")
     if kind != "redaction":
         raise ValueError("Неизвестное назначение правила.")
     # Raw documents stay outside /data and its backups. Restrict access before opening a source.
@@ -309,13 +311,22 @@ def scratch_path(data_dir, kind):
     return private / "document.tmp"
 
 
-def recover(db, data_dir, *, kind="transcription"):
-    scratch_path(data_dir, kind).unlink(missing_ok=True)
+def recover(db, data_dir, *, kind="transcription", lane=None):
+    """Return interrupted files to the queue: all of them at startup, or those of one stopped process."""
+    if kind == "transcription":
+        pattern = "watch-source*.tmp" if lane is None else f"watch-source-{lane}.tmp" if lane else "watch-source.tmp"
+        for path in Path(data_dir).glob(pattern):
+            path.unlink(missing_ok=True)
+    else:
+        scratch_path(data_dir, kind).unlink(missing_ok=True)
     with db:
         db.execute("""UPDATE watch_files SET state=CASE WHEN recoveries=0 THEN 'queued' ELSE 'failed' END,
                       error=CASE WHEN recoveries=0 THEN '' ELSE 'Обработка повторно прервалась. Проверьте журнал сервиса и повторите.' END,
                       recoveries=recoveries+1,retry_at=0,updated=unixepoch() WHERE state='running'
-                      AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""", (kind,))
+                      AND (? IS NULL OR lane=?) AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""",
+                   (lane, lane, kind))
+        db.execute("""UPDATE watch_files SET retry_at=0 WHERE state='publishing' AND (? IS NULL OR lane=?)
+                      AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""", (lane, lane, kind))
 
 
 def stat_or_none(store, name):
@@ -329,7 +340,7 @@ def mark_changed(db, item, now):
     change(db, item, now, state="settling", seen_since=now, retry_at=0, error="")
 
 
-def process_source(scratch, ext, kind, data_dir, engine):
+def process_source(scratch, ext, kind, data_dir, engine, check_active=None):
     if kind == "redaction":
         from .privacy.files import FileError
         from .privacy.processing import redact_file
@@ -339,12 +350,12 @@ def process_source(scratch, ext, kind, data_dir, engine):
             raise ProcessingError("Не удалось извлечь текст. Проверьте формат, объём и защиту документа.") from None
         except Exception:
             # Parser/model exceptions may contain personal data or fragments of the source.
-            raise ProcessingError("Не удалось подтвердить обезличивание документа. Проверьте модели и повторите.") from None
+            raise ProcessingError("Не удалось подтвердить маскирование документа. Проверьте модели и повторите.") from None
         limit = watch_storage.MAX_REDACTED_TXT
         if not result or len(result) > limit or (
             len(result) * 4 > limit and len(result.encode("utf-8")) > limit
         ):
-            raise ProcessingError("Обезличенный текст пуст или превышает допустимый размер результата.")
+            raise ProcessingError("Замаскированный текст пуст или превышает допустимый размер результата.")
         return result, " ".join(note for note in notes if note in EXTRACTION_NOTES)
     from . import worker
 
@@ -352,12 +363,12 @@ def process_source(scratch, ext, kind, data_dir, engine):
         worker.status(Path(data_dir), "GigaAM обрабатывает запись из папки", True)
 
     try:
-        return worker.transcribe(scratch, engine, progress, timed=True), ""
+        return worker.transcribe(scratch, engine, progress, timed=True, check_active=check_active), ""
     except worker.RecordingError as exc:
         raise ProcessingError(str(exc)) from None
 
 
-def stage(db, item, rule, data_dir, engine, secret, root, now):
+def stage(db, item, rule, data_dir, engine, secret, root, now, check_active=None):
     kind = rule["kind"]
     limit = MAX_BYTES
     if kind == "redaction":
@@ -405,7 +416,7 @@ def stage(db, item, rule, data_dir, engine, secret, root, now):
         if cached:
             timed, note = cached
         else:
-            timed, note = process_source(scratch, ext, kind, data_dir, engine)
+            timed, note = process_source(scratch, ext, kind, data_dir, engine, check_active)
         result = dict(state="publishing", result_stamp=item["stamp"], source_sha=sha,
                       timed_text=timed if kind == "transcription" else "",
                       processing_note=note, retry_at=0, error="")
@@ -569,7 +580,7 @@ def publish_meeting(db, item, protocol_html, map_html, secret, root=None):
     return True
 
 
-def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcription"):
+def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcription", check_active=None):
     now = int(time.time()) if now is None else now
     available = """
         FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
@@ -579,17 +590,22 @@ def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcripti
         return False
     with db:
         db.execute("BEGIN IMMEDIATE")
-        item = db.execute("SELECT f.* " + available + " ORDER BY f.updated,f.id LIMIT 1", (kind, now)).fetchone()
+        # A recognised text is written out before the next recording starts, not after the whole backlog.
+        item = db.execute("SELECT f.* " + available + " ORDER BY f.state='publishing' DESC,f.updated,f.id LIMIT 1",
+                          (kind, now)).fetchone()
         if item is None:
             return False
         if item["state"] == "queued" or kind == "redaction":
-            db.execute("UPDATE watch_files SET state='running',updated=? WHERE id=?", (now, item["id"]))
+            db.execute("UPDATE watch_files SET state='running',lane=?,updated=? WHERE id=?", (LANE, now, item["id"]))
             item = db.execute("SELECT * FROM watch_files WHERE id=?", (item["id"],)).fetchone()
+        else:
+            # Several processes share the queue: the lease keeps a second one from writing the same TXT.
+            db.execute("UPDATE watch_files SET retry_at=?,lane=? WHERE id=?", (now + PUBLISH_LEASE, LANE, item["id"]))
         item = dict(item)
         rule = current_rule(db, item["rule_id"])
     try:
         if item["state"] == "running":
-            stage(db, item, rule, data_dir, engine, secret, root, now)
+            stage(db, item, rule, data_dir, engine, secret, root, now, check_active)
         else:
             publish(db, item, rule, secret, root, now)
     except watch_storage.SourceChangedError:
@@ -597,6 +613,9 @@ def work(db, data_dir, engine, secret, root=None, *, now=None, kind="transcripti
     except ProcessingError as exc:
         change(db, item, now, state="failed", error=str(exc))
     except sqlite3.OperationalError:
+        db.rollback()
+        with db:  # give the publication back at once, otherwise it waits for the lease to expire
+            db.execute("UPDATE watch_files SET retry_at=0 WHERE id=? AND state='publishing'", (item["id"],))
         raise
     except (OSError, ValueError) as exc:
         LOG.warning("Watch job %s storage error (%s)", item["id"], type(exc).__name__)
