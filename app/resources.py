@@ -18,9 +18,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS asr_schedule (
 INSERT OR IGNORE INTO asr_schedule(id) VALUES (1);
 """
 THREADS_PER_LANE = 4  # usual threads of an upload; one recording gains little beyond this
-CORES_PER_LANE = 2.5  # measured: a recording with four threads keeps about this many cores busy
-MAX_LANES = 8
-LANE_MEMORY_MIB = 2500  # model, activations and ffmpeg of one process
+# Measured on 21 cores: 21 processes with one thread recognise 1.5 times faster than 8 with four.
+MAX_LANES = 32  # they all write to one SQLite database
+LANE_MEMORY_MIB = 2000  # model, activations and ffmpeg of one process; the measured peak is 1600
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
@@ -40,11 +40,11 @@ def core_budget(row, cores, clock=None):
 
 
 def lanes_for(budget, total_mib, device="cpu"):
-    """How many recordings to recognise at once: by processor share, leaving at least half of the memory alone."""
+    """How many recordings to recognise at once: one per core of the share, leaving at least half of the memory alone."""
     if device != "cpu":
         return 1
     memory = (total_mib or 0) // 2 // LANE_MEMORY_MIB
-    return max(1, min(MAX_LANES, int(budget / CORES_PER_LANE), memory or 1))
+    return max(1, min(MAX_LANES, budget, memory or 1))
 
 
 @cache
@@ -59,9 +59,22 @@ def cores():
     return telemetry.cpu_cores(telemetry.cgroup_directory())
 
 
+def folder_budget(db):
+    """Cores left to folders: their share, less what a running upload takes."""
+    budget = core_budget(settings(db), cores())
+    if db.execute("SELECT 1 FROM transcripts WHERE status='running' LIMIT 1").fetchone():
+        budget -= THREADS_PER_LANE
+    return max(1, budget)
+
+
+def memory_for_another():
+    """Checked before one more process starts: other services may have taken the memory since the limit was counted."""
+    return telemetry.meminfo().get("MemAvailable", 2 * LANE_MEMORY_MIB) >= 2 * LANE_MEMORY_MIB
+
+
 def pin(db):
     """The hard ceiling of a folder process: its threads run only on the processors of the current share."""
-    chosen = processors()[:core_budget(settings(db), cores())]
+    chosen = processors()[:folder_budget(db)]
     for task in os.listdir("/proc/self/task"):
         with contextlib.suppress(OSError):  # the thread may have just ended
             os.sched_setaffinity(int(task), chosen)
@@ -98,13 +111,9 @@ def _capped(threads):
 def lane_threads(db):
     running = db.execute("""SELECT COUNT(*) FROM watch_files f JOIN watch_rules r ON r.id=f.rule_id
         WHERE r.kind='transcription' AND f.state='running'""").fetchone()[0]
-    budget = core_budget(settings(db), cores())
-    if db.execute("SELECT 1 FROM transcripts WHERE status='running' LIMIT 1").fetchone():
-        budget -= min(THREADS_PER_LANE, budget)
-    if running > lane_limit(db):
-        return _capped(budget // running)  # files started at night finish within the day share
-    # A thread is busy about 5/8 of the time, so ask for more threads than the cores to be filled.
-    return _capped(min(2 * THREADS_PER_LANE, round(budget * 1.6 / max(1, running))))
+    # A thread is busy about 5/8 of the time, so ask for more threads than the cores to be filled. pin() keeps
+    # the ceiling, including files started at night that are finished within the day share.
+    return _capped(min(2 * THREADS_PER_LANE, int(folder_budget(db) * 1.6 / max(1, running))))
 
 
 def save(db, form):

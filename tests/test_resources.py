@@ -1,4 +1,5 @@
 import secrets
+import sqlite3
 import time
 
 import pytest
@@ -15,10 +16,10 @@ def test_share_follows_the_clock_across_midnight():
 
 
 def test_parallel_recordings_are_limited_by_processor_and_memory():
-    assert resources.lanes_for(12, 86_000) == 4
-    assert resources.lanes_for(21, 86_000) == 8
+    assert resources.lanes_for(12, 86_000) == 12
+    assert resources.lanes_for(21, 86_000) == 21
     assert resources.lanes_for(120, 512_000) == resources.MAX_LANES
-    assert resources.lanes_for(21, 8_000) == 1
+    assert resources.lanes_for(21, 8_000) == 2
     assert resources.lanes_for(2, 4_000) == 1
     assert resources.lanes_for(21, 86_000, "cuda") == 1
 
@@ -64,6 +65,10 @@ def test_two_processes_never_take_the_same_file(tmp_path, monkeypatch):
     assert taken == [1, 2]
     assert resources.pending_files(db) == 1  # the leased publication is not a reason to start another process
     folder_watch.recover(db, tmp_path, lane=0)
+    with db:
+        db.execute("UPDATE watch_files SET state='running',recoveries=1,lane=0 WHERE id=2")
+    folder_watch.recover(db, tmp_path, lane=0, counted=False)  # a busy database, not a fault of the file
+    assert tuple(db.execute("SELECT state,recoveries,error FROM watch_files WHERE id=2").fetchone()) == ("queued", 1, "")
     assert db.execute("SELECT retry_at FROM watch_files WHERE id=1").fetchone()[0] == 0
 
 
@@ -108,5 +113,31 @@ def test_folder_process_is_pinned_to_its_share(tmp_path, monkeypatch):
     monkeypatch.setattr(resources, "processors", lambda: tuple(range(24)))
     monkeypatch.setattr(resources, "cores", lambda: 24)
     monkeypatch.setattr(resources, "settings", lambda db: dict(day_share=50, night_share=50, day_from="07:00", night_from="20:00"))
-    resources.pin(None)
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE transcripts(status TEXT)")
+    resources.pin(db)
     assert pinned and all(cpus == tuple(range(12)) for cpus in pinned)
+    db.execute("INSERT INTO transcripts VALUES ('running')")
+    assert resources.folder_budget(db) == 8  # an upload from the site takes its part of the share
+
+
+def test_threads_shrink_as_processes_multiply(tmp_path, monkeypatch):
+    from app import asr_store, folder_watch
+
+    db = folder_watch.connect(tmp_path / "queue.db")
+    asr_store.init_db(db)
+    monkeypatch.setattr(resources, "cores", lambda: 24)
+    monkeypatch.setattr(resources, "settings", lambda db: dict(day_share=90, night_share=90, day_from="07:00", night_from="20:00"))
+    monkeypatch.delenv("ASR_THREADS", raising=False)
+    with db:
+        db.execute("INSERT INTO watch_resources(name,kind) VALUES ('Папка','local')")
+        db.execute("INSERT INTO watch_rules(name,input_resource) VALUES ('Записи',1)")
+    threads = []
+    for number in range(1, 22):
+        with db:
+            db.execute("""INSERT INTO watch_files(rule_id,name,stamp,state,seen_since,updated,output_name,output_key)
+                          VALUES (1,?,'s','running',0,0,'o.txt',?)""", (f"{number}.mp3", str(number)))
+        threads.append(resources.lane_threads(db))
+    assert (threads[0], threads[7], threads[20]) == (8, 4, 1)
+    monkeypatch.setattr(resources.telemetry, "meminfo", lambda: {"MemAvailable": 3000})
+    assert not resources.memory_for_another()

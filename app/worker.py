@@ -1,4 +1,5 @@
 """Local GigaAM v3 E2E RNNT inference for the IS Manager recording queue."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -350,6 +351,8 @@ def folder_lane(data, lane):
     from . import folder_watch, resources
 
     os.nice(10)  # A recording uploaded on the site and the web pages always come first.
+    with contextlib.suppress(OSError):  # out of memory: the kernel stops a folder process, not the site
+        Path("/proc/self/oom_score_adj").write_text("500")
     folder_watch.LANE = lane
     db = folder_watch.connect(os.getenv("DATABASE") or data / "ismanager.sqlite3")
     secret = os.getenv("SECRET_KEY", "")
@@ -365,8 +368,13 @@ def folder_lane(data, lane):
             check_at = time.monotonic() + 5
 
     idle_since = time.monotonic()
-    while (lane < resources.lane_limit(db) or resources.unpublished(db)) and time.monotonic() - idle_since < 30:
+    interrupted = False
+    while interrupted or ((lane < resources.lane_limit(db) or resources.unpublished(db))
+                          and time.monotonic() - idle_since < 30):
         try:
+            if interrupted:
+                folder_watch.recover(db, data, lane=lane, counted=False)
+                interrupted = False
             check_at = 0
             throttle()
             if folder_watch.work(db, data, engine, secret, check_active=throttle):
@@ -378,8 +386,9 @@ def folder_lane(data, lane):
             if not _busy(exc):
                 raise
             db.rollback()
+            LOG.warning("Queue database busy. Folder process %s returns its file to the queue.", lane)
+            interrupted = True
             time.sleep(2)
-            folder_watch.recover(db, data, lane=lane)
     return 0
 
 
@@ -403,6 +412,8 @@ def run_folder_lanes(database, data):
             if time.monotonic() >= retry_at:
                 for lane in range(resources.wanted_lanes(db)):
                     if lane not in lanes:
+                        if lanes and not resources.memory_for_another():
+                            break
                         lanes[lane] = subprocess.Popen(
                             [sys.executable, "-m", "app.worker", "lane", str(lane)],
                             env=os.environ | {"OMP_WAIT_POLICY": "PASSIVE"})

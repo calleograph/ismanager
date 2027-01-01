@@ -311,7 +311,7 @@ def scratch_path(data_dir, kind):
     return private / "document.tmp"
 
 
-def recover(db, data_dir, *, kind="transcription", lane=None):
+def recover(db, data_dir, *, kind="transcription", lane=None, counted=True):
     """Return interrupted files to the queue: all of them at startup, or those of one stopped process."""
     if kind == "transcription":
         pattern = "watch-source*.tmp" if lane is None else f"watch-source-{lane}.tmp" if lane else "watch-source.tmp"
@@ -320,11 +320,12 @@ def recover(db, data_dir, *, kind="transcription", lane=None):
     else:
         scratch_path(data_dir, kind).unlink(missing_ok=True)
     with db:
-        db.execute("""UPDATE watch_files SET state=CASE WHEN recoveries=0 THEN 'queued' ELSE 'failed' END,
-                      error=CASE WHEN recoveries=0 THEN '' ELSE 'Обработка повторно прервалась. Проверьте журнал сервиса и повторите.' END,
-                      recoveries=recoveries+1,retry_at=0,updated=unixepoch() WHERE state='running'
-                      AND (? IS NULL OR lane=?) AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""",
-                   (lane, lane, kind))
+        # A busy database is no fault of the file, so such a return is not counted against it.
+        db.execute("""UPDATE watch_files SET state=CASE WHEN recoveries=0 OR NOT ?1 THEN 'queued' ELSE 'failed' END,
+                      error=CASE WHEN recoveries=0 OR NOT ?1 THEN '' ELSE 'Обработка повторно прервалась. Проверьте журнал сервиса и повторите.' END,
+                      recoveries=recoveries+?1,retry_at=0,updated=unixepoch() WHERE state='running'
+                      AND (?2 IS NULL OR lane=?2) AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?3)""",
+                   (int(counted), lane, kind))
         db.execute("""UPDATE watch_files SET retry_at=0 WHERE state='publishing' AND (? IS NULL OR lane=?)
                       AND rule_id IN (SELECT id FROM watch_rules WHERE kind=?)""", (lane, lane, kind))
 
